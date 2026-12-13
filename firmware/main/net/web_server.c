@@ -97,7 +97,10 @@ static esp_err_t config_get(httpd_req_t *req)
     cJSON *o = settings_to_json(&cfg);
     cJSON_AddStringToObject(o, "wifi_ssid", ssid);
     cJSON_AddBoolToObject(o, "wl_secret_set", secret[0] != '\0'); // the secret itself is never sent
-    if (map_store_card_ok()) cJSON_AddNumberToObject(o, "flag_count", map_store_flag_count());
+    if (map_store_card_ok()) {
+        cJSON_AddNumberToObject(o, "flag_count", map_store_flag_count());
+        cJSON_AddNumberToObject(o, "flags_version", map_store_flags_version());
+    }
     return send_json(req, o);
 }
 
@@ -539,6 +542,12 @@ static esp_err_t vessels_get(httpd_req_t *req)
         cJSON_AddNumberToObject(o, "mmsi", v->mmsi);
         cJSON_AddStringToObject(o, "name", v->name);
         cJSON_AddStringToObject(o, "class", ais_class_str(v->cls));
+        uint16_t mid = ais_mmsi_mid(v->mmsi);
+        const char *iso = mid ? ais_mid_iso(mid) : NULL;
+        if (iso) {
+            cJSON_AddStringToObject(o, "flag", iso); // /api/flag?c=<this>
+            cJSON_AddStringToObject(o, "country", ais_mid_country(mid));
+        }
         if (v->fields & AIS_F_POS) {
             cJSON_AddNumberToObject(o, "lat", v->lat);
             cJSON_AddNumberToObject(o, "lon", v->lon);
@@ -913,6 +922,37 @@ static esp_err_t logs_file_get(httpd_req_t *req)
     return httpd_resp_send_chunk(req, NULL, 0);
 }
 
+// A country flag from the card, for the page's vessel list: /api/flag?c=lr
+// (the "flag" in /api/vessels). The page adds &v=<flags_version> so an upload
+// gets new images rather than the browser's cached ones.
+static esp_err_t flag_get(httpd_req_t *req)
+{
+    char q[32], c[4];
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) != ESP_OK ||
+        httpd_query_key_value(q, "c", c, sizeof(c)) != ESP_OK ||
+        strlen(c) != 2 || !islower((unsigned char)c[0]) || !islower((unsigned char)c[1])) {
+        return send_error(req, "400 Bad Request", "no such flag");
+    }
+    char path[48];
+    snprintf(path, sizeof(path), FLAGS_DIR "/%s.png", c);
+    FILE *f = map_store_card_ok() ? fopen(path, "rb") : NULL;
+    if (!f) return send_error(req, "404 Not Found", "no such flag");
+    enum { MAX_FLAG = 8192 }; // as map_store.c takes them; a 32x24 flag is well under 1 KB
+    char *buf = heap_caps_malloc(MAX_FLAG, MALLOC_CAP_SPIRAM);
+    size_t n = buf ? fread(buf, 1, MAX_FLAG, f) : 0;
+    fclose(f);
+    if (!n) {
+        const char *why = buf ? "could not read the flag" : "out of memory";
+        free(buf);
+        return send_error(req, "500 Internal Server Error", why);
+    }
+    httpd_resp_set_type(req, "image/png");
+    httpd_resp_set_hdr(req, "Cache-Control", "max-age=86400");
+    esp_err_t err = httpd_resp_send(req, buf, n);
+    free(buf);
+    return err;
+}
+
 // The recent log, as plain text.
 static esp_err_t log_get(httpd_req_t *req)
 {
@@ -1021,6 +1061,7 @@ void web_server_start(void)
         {.uri = "/api/vessels/forget", .method = HTTP_POST, .handler = vessels_forget_post},
         {.uri = "/api/map", .method = HTTP_POST, .handler = map_post},
         {.uri = "/api/flags", .method = HTTP_POST, .handler = flags_post},
+        {.uri = "/api/flag", .method = HTTP_GET, .handler = flag_get},
         {.uri = "/api/coprocessor", .method = HTTP_POST, .handler = coprocessor_post},
         {.uri = "/api/firmware", .method = HTTP_POST, .handler = firmware_post},
         {.uri = "/api/restart", .method = HTTP_POST, .handler = restart_post},

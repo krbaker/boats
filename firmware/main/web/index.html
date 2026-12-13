@@ -21,6 +21,8 @@
   /* Each tab lays its cards out in as many columns as fit. */
   .tab { display:grid; grid-template-columns:repeat(auto-fill, minmax(min(100%, 440px), 1fr)); gap:16px; align-items:start; }
   .tab[hidden] { display:none; }
+  /* Two cards that read as a pair: same height side by side. */
+  #tab-network { align-items:stretch; }
   .wide { grid-column:1 / -1; }
   section { background:var(--card); border-radius:12px; padding:16px; min-width:0; }
   label { display:block; margin:10px 0 4px; color:var(--muted); font-size:13px; }
@@ -49,6 +51,16 @@
   #distress b { color:var(--bad); font-size:20px; }
   /* A board without a screen (firmware.display false) has no use for these, and fetches none of it. */
   body.headless .screen-only, body:not(.headless) .headless-only { display:none; }
+  /* Debug: a fixed 2 x 2 (System | AIS record, Logs | Memory), one column on a phone. */
+  #tab-debug { grid-template-columns:repeat(2, minmax(0, 1fr)); align-items:stretch; }
+  @media (max-width: 900px) { #tab-debug { grid-template-columns:minmax(0, 1fr); } }
+  h2.title-row { display:flex; align-items:center; gap:8px; }
+  .icon-btn { display:inline-flex; margin:0; padding:4px; border:0; border-radius:6px; background:transparent; color:var(--muted); }
+  .icon-btn:hover { color:var(--fg); background:#33475e; }
+  #live_log { margin:0; height:420px; overflow:auto; background:#0a1622; border:1px solid #26384d; border-radius:8px;
+              padding:8px 10px; font:12px/1.4 ui-monospace, Menlo, Consolas, monospace; white-space:pre-wrap; word-break:break-all; }
+  #live_log .E { color:var(--bad); } #live_log .W { color:var(--warn); }
+  img.flag { width:24px; height:18px; vertical-align:middle; border-radius:2px; }
   .fwd { border-top:1px solid #26384d; margin-top:12px; padding-top:2px; }
 </style>
 </head>
@@ -143,15 +155,15 @@
         folder to the root of the card and restart the display.</div>
     </section>
 
-    <section class="screen-only">
+    <section>
       <h2>Flags</h2>
       <label for="flags_file">Flags (<code>flags.zip</code> from <code>mapbuilder/make_flags.py</code>)</label>
       <input id="flags_file" type="file" accept=".zip,application/zip">
       <button id="flags_btn" onclick="uploadFlags()">Upload</button>
       <div class="msg" id="flags_msg"></div>
       <progress id="flags_progress" max="1" value="0" hidden></progress>
-      <div class="hint"><span id="flags_count"></span>Ships' country flags, shown in the vessel list and on a vessel's
-        details. Uploading replaces the flags on the card. You can instead copy the <code>flags</code> folder to the
+      <div class="hint"><span id="flags_count"></span>Ships' country flags, shown in the vessel list on the AIS Data
+        tab<span class="screen-only">, and in the display's vessel list and a vessel's details</span>. Uploading replaces the flags on the card. You can instead copy the <code>flags</code> folder to the
         root of the card.</div>
     </section>
   </div>
@@ -159,8 +171,19 @@
   <!-- ===================== Network ===================== -->
   <div class="tab" id="tab-network" hidden>
     <section>
-      <h2>Wi-Fi</h2>
+      <h2>Connection</h2>
       <table id="wifi_info"><tr><td>Loading…</td><td></td></tr></table>
+      <label for="mdns_name">Name on the network (<code>.local</code>)</label>
+      <input id="mdns_name" maxlength="31" autocapitalize="off" spellcheck="false">
+      <div class="hint">The display answers at <code>http://<i>name</i>.local/</code> on its network, and announces its
+        config page and TCP server there for apps that look for them. Letters, digits and hyphens. If another device
+        already uses the name, the display adds a number (<code>ais-2</code>).</div>
+      <button onclick="saveConfig(['mdns_name'], 'mdns_msg')">Save</button>
+      <div class="msg" id="mdns_msg"></div>
+    </section>
+
+    <section>
+      <h2>Join a Wi-Fi network</h2>
       <label for="wifi_ssid">Network name (SSID)</label>
       <input id="wifi_ssid" autocomplete="off">
       <label for="wifi_pass">Password</label>
@@ -168,17 +191,6 @@
       <button id="wifi_btn" onclick="saveWifi()">Connect</button>
       <div class="msg" id="wifi_msg"></div>
       <div class="hint">The new network is tested before it's saved. If it fails, the display goes back to the previous network (and keeps its access point on).</div>
-    </section>
-
-    <section>
-      <h2>Network name</h2>
-      <label for="mdns_name">Name</label>
-      <input id="mdns_name" maxlength="31" autocapitalize="off" spellcheck="false">
-      <div class="hint">The display answers at <code>http://<i>name</i>.local/</code> on its network, and announces its
-        config page and TCP server there for apps that look for them. Letters, digits and hyphens. If another device
-        already uses the name, the display adds a number (<code>ais-2</code>).</div>
-      <button onclick="saveConfig(['mdns_name'], 'mdns_msg')">Save</button>
-      <div class="msg" id="mdns_msg"></div>
     </section>
   </div>
 
@@ -361,17 +373,9 @@
     <section>
       <h2>System</h2>
       <table id="sys_status"><tr><td>Loading…</td><td></td></tr></table>
+      <div class="hint"><a href="/api/coredump" download>Last crash's core dump</a></div>
       <button id="restart_btn" class="secondary" onclick="restartDisplay()">Restart display</button>
       <div class="msg" id="restart_msg"></div>
-    </section>
-
-    <section>
-      <h2>Logs</h2>
-      <div class="hint">Saved with <b>Save logs</b> on the display's Network screen (it works without the network),
-        to the microSD card. The newest 10 are kept, each with the last crash's core dump if there was one.</div>
-      <table id="logs"><tr><td>Loading…</td><td></td></tr></table>
-      <div class="hint"><a href="/log" target="_blank">Live log</a> ·
-        <a href="/api/coredump" download>Last crash's core dump</a></div>
     </section>
 
     <section>
@@ -387,6 +391,21 @@
       <div id="sdr_dl" hidden><a href="/api/sdr/capture" download>Download the I/Q capture</a> <span class="hint" id="sdr_dl_size"></span>
         · <a href="/api/sdr/capture.nmea" download>Download the NMEA log</a>
         <span class="hint">(network feed and SDR decoder sentences heard while recording)</span></div>
+    </section>
+
+    <section>
+      <h2 class="title-row">Logs
+        <button class="icon-btn" onclick="loadLiveLog()" title="Refresh the live log" aria-label="Refresh the live log">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"
+               stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button>
+        <a class="icon-btn" href="/log" download="ais-log.txt" title="Download the live log" aria-label="Download the live log">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"
+               stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/>
+            <path d="M17 21v-8H7v8"/><path d="M7 3v5h8"/></svg></a></h2>
+      <pre id="live_log">Loading…</pre>
+      <div class="hint" style="margin-top:12px">Saved with <b>Save logs</b> on the display's Network screen (it works without
+        the network), to the microSD card. The newest 10 are kept, each with the last crash's core dump if there was one.</div>
+      <table id="logs"><tr><td>Loading…</td><td></td></tr></table>
     </section>
 
     <section>
@@ -1003,16 +1022,32 @@ function nmFrom(lat, lon) {
   const a = Math.sin(dlat / 2) ** 2 + Math.cos(cfg.center_lat * r) * Math.cos(lat * r) * Math.sin(dlon / 2) ** 2;
   return 2 * 3440.065 * Math.asin(Math.sqrt(a));
 }
+// The flag column: the image from the card, or the country code when there's no image for it (a
+// flag found missing isn't asked for again until flags are uploaded).
+const flagMissing = new Set();
+function flagText(v) { return `<span class="hint" title="${esc(v.country || v.flag)}">${esc(v.flag.toUpperCase())}</span>`; }
+function flagCell(v) {
+  if (!v.flag) return "";
+  if (!cfg.flag_count || flagMissing.has(`${v.flag}:${cfg.flags_version}`)) return flagText(v);
+  return `<img class="flag" src="/api/flag?c=${encodeURIComponent(v.flag)}&v=${cfg.flags_version}" alt="${esc(v.flag.toUpperCase())}"
+    title="${esc(v.country || v.flag)}" data-flag="${esc(v.flag)}" onerror="flagGone(this)">`;
+}
+function flagGone(img) {
+  const flag = img.dataset.flag;
+  flagMissing.add(`${flag}:${cfg.flags_version}`);
+  img.outerHTML = flagText({ flag, country: img.title });
+}
+
 async function loadVessels() {
   if (currentTab !== "ais" || document.hidden) return;
   try {
     const list = (await api("/api/vessels")).filter(v => v.age_s < 600);
     list.forEach(v => v.nm = nmFrom(v.lat, v.lon));
     list.sort((a, b) => a.nm - b.nm);
-    let html = "<tr><th>Name / MMSI</th><th>Type</th><th>Distance</th><th>Speed</th><th>Heard</th><th>Via</th></tr>";
+    let html = "<tr><th></th><th>Name / MMSI</th><th>Type</th><th>Distance</th><th>Speed</th><th>Heard</th><th>Via</th></tr>";
     for (const v of list) {
       const via = [v.msgs_sdr ? "SDR" : "", v.msgs_network ? "net" : ""].filter(Boolean).join(" + ");
-      html += `<tr><td>${esc(v.name || v.mmsi)}</td><td>${esc(v.type || v.class || "")}</td>` +
+      html += `<tr><td>${flagCell(v)}</td><td>${esc(v.name || v.mmsi)}</td><td>${esc(v.type || v.class || "")}</td>` +
         `<td>${isFinite(v.nm) ? v.nm.toFixed(2) + " nm" : "—"}</td><td>${v.sog !== undefined ? v.sog.toFixed(1) + " kn" : "—"}</td>` +
         `<td>${ago(v.age_s)}</td><td>${via}</td></tr>`;
     }
@@ -1109,7 +1144,7 @@ function showTab(name) {
   document.querySelectorAll(".tab").forEach(t => t.hidden = t.id !== "tab-" + name);
   if (location.hash !== "#" + name) history.replaceState(null, "", "#" + name);
   if (name === "ais") loadVessels();
-  if (name === "debug") { loadMemory(); loadLogs(); }
+  if (name === "debug") { loadMemory(); loadLogs(); loadLiveLog(); }
 }
 document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => showTab(b.dataset.tab));
 window.addEventListener("hashchange", () => showTab(location.hash.slice(1)));
@@ -1138,6 +1173,27 @@ async function loadLogs() {
 }
 loadLogs();
 setInterval(loadLogs, 30000);
+
+// The live log (the last 64 KB the firmware logged): loaded when the Debug tab opens and by its
+// refresh button. It stays at the bottom unless it's been scrolled up to read something.
+let liveLogBusy = false;
+async function loadLiveLog() {
+  if (liveLogBusy) return;
+  liveLogBusy = true;
+  try {
+    const r = await fetch("/log", { cache: "no-store" });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const text = (await r.text()).replace(/\x1b\[[0-9;]*m/g, "");  // the console's colour codes
+    const el = $("live_log");
+    const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 30;
+    // ESP-IDF lines start with their level: E (error) red, W (warning) amber.
+    el.innerHTML = text ? text.split("\n").map(l => /^[EW] \(/.test(l) ? `<span class="${l[0]}">${esc(l)}</span>` : esc(l)).join("\n")
+                        : "Nothing logged yet.";
+    if (atEnd) el.scrollTop = el.scrollHeight;
+  } catch (e) {
+    /* the next poll tries again */
+  } finally { liveLogBusy = false; }
+}
 
 async function loadMemory() {
   try {
