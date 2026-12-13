@@ -7,21 +7,38 @@
 <style>
   :root { --bg:#0d1b2a; --card:#1b2b3f; --fg:#e8eef5; --muted:#8fa3b8; --accent:#3fa7f5; --ok:#3ccf7a; --bad:#f2545b; --warn:#f5b13f; }
   * { box-sizing: border-box; }
-  body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.45 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; padding:16px; }
-  main { max-width:640px; margin:0 auto; }
-  h1 { font-size:22px; margin:4px 0 16px; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.45 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+  header { position:sticky; top:0; z-index:10; background:#0a1622; border-bottom:1px solid #26384d; padding:10px 16px 0; }
+  header .inner, main { max-width:1280px; margin:0 auto; }
+  main { padding:16px; }
+  h1 { font-size:20px; margin:0 0 8px; }
   h2 { font-size:16px; margin:0 0 12px; color:var(--accent); }
-  section { background:var(--card); border-radius:12px; padding:16px; margin-bottom:16px; }
+  nav { display:flex; flex-wrap:wrap; gap:2px 4px; }
+  nav button { margin:0; padding:8px 14px; border-radius:8px 8px 0 0; background:transparent; color:var(--muted);
+               font-weight:600; font-size:14px; border-bottom:3px solid transparent; }
+  nav button:hover { color:var(--fg); }
+  nav button.active { color:var(--fg); background:var(--card); border-bottom-color:var(--accent); }
+  /* Each tab lays its cards out in as many columns as fit. */
+  .tab { display:grid; grid-template-columns:repeat(auto-fill, minmax(min(100%, 440px), 1fr)); gap:16px; align-items:start; }
+  .tab[hidden] { display:none; }
+  .wide { grid-column:1 / -1; }
+  section { background:var(--card); border-radius:12px; padding:16px; min-width:0; }
   label { display:block; margin:10px 0 4px; color:var(--muted); font-size:13px; }
   input, select { width:100%; padding:9px 10px; border-radius:8px; border:1px solid #33475e; background:#0f2133; color:var(--fg); font-size:15px; }
   .row { display:flex; gap:12px; flex-wrap:wrap; }
   .row > div { flex:1 1 140px; }
   button { margin-top:14px; padding:9px 18px; border:0; border-radius:8px; background:var(--accent); color:#04121f; font-weight:600; font-size:15px; cursor:pointer; }
   button:disabled { opacity:.5; cursor:default; }
+  button.secondary { background:#33475e; color:var(--fg); }
   .msg { margin-top:10px; font-size:14px; min-height:1.2em; }
   .ok { color:var(--ok); } .bad { color:var(--bad); } .warn { color:var(--warn); }
   table { width:100%; border-collapse:collapse; font-size:14px; }
   td { padding:3px 0; vertical-align:top; } td:first-child { color:var(--muted); width:38%; }
+  /* Tables with a header row and several columns. */
+  table.list td { padding:3px 10px 3px 0; width:auto; color:var(--fg); }
+  table.list th { text-align:left; color:var(--muted); font-weight:normal; font-size:13px; padding-right:10px; }
+  table.list tr.unused td { opacity:.55; }
+  .scroll { overflow-x:auto; }
   .hint { color:var(--muted); font-size:13px; margin-top:6px; }
   a { color:var(--accent); }
   code { background:#0f2133; padding:1px 5px; border-radius:4px; }
@@ -32,262 +49,356 @@
   #distress b { color:var(--bad); font-size:20px; }
   /* A board without a screen (firmware.display false) has no use for these, and fetches none of it. */
   body.headless .screen-only, body:not(.headless) .headless-only { display:none; }
-  #vessel_table td { padding:3px 6px 3px 0; width:auto; color:var(--fg); }
-  #vessel_table th { text-align:left; color:var(--muted); font-weight:normal; font-size:13px; padding-right:6px; }
+  .fwd { border-top:1px solid #26384d; margin-top:12px; padding-top:2px; }
 </style>
 </head>
 <body>
-<main>
+<header><div class="inner">
   <h1>AIS Display</h1>
+  <nav id="tabs">
+    <button data-tab="ais">AIS Data</button>
+    <button data-tab="uploads">Uploads</button>
+    <button data-tab="network">Network</button>
+    <button data-tab="nmea">AIS NMEA RX</button>
+    <button data-tab="sdr">AIS SDR RX</button>
+    <button data-tab="tx">AIS TX</button>
+    <button data-tab="display" id="display_tab_btn">Display</button>
+    <button data-tab="adsb" class="screen-only">ADS-B</button>
+    <button data-tab="debug">Debug</button>
+  </nav>
+</div></header>
+
+<main>
   <div id="distress" hidden></div>
+  <div class="msg" id="page_msg" hidden></div>
 
-  <section>
-    <h2>Status</h2>
-    <table id="status"><tr><td>Loading…</td><td></td></tr></table>
-    <button id="restart_btn" onclick="restartDisplay()">Restart display</button>
-    <div class="msg" id="restart_msg"></div>
-    <div class="hint">The display remembers the name, call sign, type and size of every vessel it has heard, on the
-      microSD card, so a vessel it has heard before shows its name as soon as it's back in range.</div>
-    <button id="forget_btn" onclick="forgetVessels()">Forget all vessels</button>
-    <div class="msg" id="forget_msg"></div>
-  </section>
+  <!-- ===================== AIS Data ===================== -->
+  <div class="tab" id="tab-ais">
+    <section>
+      <h2>Safety messages</h2>
+      <div id="safety_list" class="hint">None heard since start-up.</div>
+    </section>
 
-  <section class="headless-only">
-    <h2>Vessels</h2>
-    <div class="hint">Heard in the last 10 minutes, nearest the centre position first. "Via": the dongle (SDR), the
-      AIS data server (net), or both.</div>
-    <table id="vessel_table"></table>
-  </section>
+    <section>
+      <h2>Messages</h2>
+      <table id="ais_msgs"><tr><td>Loading…</td><td></td></tr></table>
+      <div class="scroll"><table id="msg_types" class="list" style="margin-top:10px"></table></div>
+      <div class="hint">Counts since start-up. Greyed types aren't used by the display.</div>
+    </section>
 
-  <section>
-    <h2>AIS data server</h2>
-    <label class="check"><input id="net_enabled" type="checkbox"> Use this network feed</label>
-    <div class="row">
-      <div><label for="ais_host">Host name or IP</label><input id="ais_host" placeholder="192.168.1.50"></div>
-      <div style="flex:0 1 120px"><label for="ais_port">TCP port</label><input id="ais_port" type="number" min="1" max="65535"></div>
-    </div>
-    <div class="hint">NMEA 0183 over TCP. Timestamped lines are fine; unsupported messages are ignored.</div>
-    <button onclick="saveConfig(['net_enabled','ais_host','ais_port'], 'ais_msg')">Save</button>
-    <div class="msg" id="ais_msg"></div>
-  </section>
+    <section class="wide">
+      <h2>Vessels</h2>
+      <table id="vessel_summary"><tr><td>Loading…</td><td></td></tr></table>
+      <div class="hint">Heard in the last 10 minutes, nearest the centre position first. "Via": the dongle (SDR), the
+        AIS data server (net), or both.</div>
+      <div class="scroll"><table id="vessel_table" class="list" style="margin-top:8px"></table></div>
+      <div class="hint" style="margin-top:14px">The display remembers the name, call sign, type and size of every vessel
+        it has heard, on the microSD card, so a vessel it has heard before shows its name as soon as it's back in range.</div>
+      <button id="forget_btn" class="secondary" onclick="forgetVessels()">Forget all vessels</button>
+      <div class="msg" id="forget_msg"></div>
+    </section>
+  </div>
 
-  <section class="screen-only">
-    <h2>Aircraft (ADS-B)</h2>
-    <label class="check"><input id="adsb_enabled" type="checkbox"> Show aircraft from a dump1090 receiver</label>
-    <div class="row">
-      <div><label for="adsb_url">aircraft.json address</label>
-        <input id="adsb_url" placeholder="http://192.168.1.60:8080/data/aircraft.json" autocapitalize="off" spellcheck="false"></div>
-      <div style="flex:0 1 120px"><label for="adsb_range_nm">Range (nm)</label><input id="adsb_range_nm" type="number" min="1" max="250"></div>
-    </div>
-    <div class="hint">Where the receiver's web page gets its aircraft from: dump1090 (<code>--net-http-port 8080</code>)
-      serves <code>http://&lt;address&gt;:8080/data/aircraft.json</code>, dump1090-fa
-      <code>http://&lt;address&gt;/skyaware/data/aircraft.json</code>, readsb with tar1090
-      <code>http://&lt;address&gt;/tar1090/data/aircraft.json</code>. Aircraft within the range of the position show on the map.</div>
-    <button onclick="saveConfig(['adsb_enabled','adsb_url','adsb_range_nm'], 'adsb_msg')">Save</button>
-    <div class="msg" id="adsb_msg"></div>
-  </section>
+  <!-- ===================== Uploads ===================== -->
+  <div class="tab" id="tab-uploads" hidden>
+    <section>
+      <h2>Display firmware</h2>
+      <table>
+        <tr><td>Board</td><td id="fw_board">…</td></tr>
+        <tr><td>Running</td><td id="fw_version">…</td></tr>
+      </table>
+      <div class="hint">Upload the <code>.bin</code> built for this board (<code id="fw_bin">firmware/build/ais_display.bin</code>)
+        to update the display; another board's firmware is refused. It restarts into the new
+        firmware on trial: if that doesn't run for a minute (it crashes, or restarts), the display goes back to the
+        current one by itself. A failed or interrupted upload changes nothing.</div>
+      <label for="fw_file">Display firmware (.bin)</label>
+      <input id="fw_file" type="file" accept=".bin,application/octet-stream">
+      <button id="fw_btn" onclick="uploadFirmware()">Update</button>
+      <progress id="fw_progress" max="1" value="0" hidden></progress>
+      <div class="msg" id="fw_msg"></div>
+    </section>
 
-  <section>
-    <h2 id="map_h2">Map</h2>
-    <div class="screen-only">
-    <label for="map_file">Chart set (<code>map_set.zip</code> from the map builder)</label>
-    <input id="map_file" type="file" accept=".zip,application/zip">
-    <button id="map_btn" onclick="uploadMap()">Upload</button>
-    <div class="msg" id="map_msg"></div>
-    <progress id="map_progress" max="1" value="0" hidden></progress>
-    <div class="hint">The chart is stored on the display's microSD card (FAT32). Uploading a chart set also sets the
-      centre position below to the chart's centre. You can instead copy the builder's <code>ais_map</code> folder to
-      the root of the card and restart the display.</div>
-    <label for="flags_file">Flags (<code>flags.zip</code> from <code>mapbuilder/make_flags.py</code>)</label>
-    <input id="flags_file" type="file" accept=".zip,application/zip">
-    <button id="flags_btn" onclick="uploadFlags()">Upload</button>
-    <div class="msg" id="flags_msg"></div>
-    <progress id="flags_progress" max="1" value="0" hidden></progress>
-    <div class="hint"><span id="flags_count"></span>Ships' country flags, shown in the vessel list and on a vessel's
-      details. Uploading replaces the flags on the card. You can instead copy the <code>flags</code> folder to the
-      root of the card.</div>
-    </div>
-    <div class="hint headless-only">Distances and bearings to vessels are measured from here.</div>
-    <div class="row">
-      <div><label for="center_lat">Centre latitude</label><input id="center_lat" type="number" step="any"></div>
-      <div><label for="center_lon">Centre longitude</label><input id="center_lon" type="number" step="any"></div>
-    </div>
-    <button onclick="saveConfig(['center_lat','center_lon'], 'center_msg')">Save position</button>
-    <div class="msg" id="center_msg"></div>
-  </section>
+    <section>
+      <h2>Wi-Fi chip firmware</h2>
+      <div class="hint">Wi-Fi runs on a separate <span class="cp_chip">ESP32-C6</span> chip with its own firmware: currently version <b id="cp_version">…</b>.
+        To update it, upload its firmware image (<code>coprocessor/build/eh_cp_ota_coprocessor_ota.bin</code>). The display restarts when it's done.
+        If an update fails part way, the old firmware keeps running.</div>
+      <label for="cp_file"><span class="cp_chip">ESP32-C6</span> firmware (.bin)</label>
+      <input id="cp_file" type="file" accept=".bin,application/octet-stream">
+      <button id="cp_btn" onclick="uploadCoprocessor()">Update</button>
+      <progress id="cp_progress" max="1" value="0" hidden></progress>
+      <div class="msg" id="cp_msg"></div>
+    </section>
 
-  <section>
-    <h2 id="tide_h2">Tides, weather &amp; time</h2>
-    <div class="screen-only">
-    <label for="tide_station">NOAA tide station ID</label>
-    <input id="tide_station" inputmode="numeric" placeholder="9447130">
-    <div class="hint">Find a station ID on <a href="https://tidesandcurrents.noaa.gov/map/" target="_blank" rel="noopener">tidesandcurrents.noaa.gov</a>.</div>
-    <div class="row">
-      <div><label for="wx_zone">NOAA marine forecast zone</label>
-        <input id="wx_zone" placeholder="PZZ135" maxlength="6" autocapitalize="characters" spellcheck="false"></div>
-      <div><label for="wx_buoy">NDBC buoy (waves)</label>
-        <input id="wx_buoy" placeholder="46088" maxlength="7" autocapitalize="characters" spellcheck="false"></div>
-    </div>
-    <div class="hint">Find your zone on the <a href="https://www.weather.gov/marine" target="_blank" rel="noopener">NWS marine
-      forecast map</a> (it looks like PZZ135), and a buoy that reports waves on
-      <a href="https://www.ndbc.noaa.gov/" target="_blank" rel="noopener">ndbc.noaa.gov</a>. Leave either empty to go without.</div>
-    <label for="wx_obs">NWS observation station (sky: cloud, rain, snow)</label>
-    <input id="wx_obs" placeholder="automatic: the nearest to the chart's centre" maxlength="7" autocapitalize="characters" spellcheck="false">
-    <div class="hint">Leave empty to use the station nearest the chart's centre, or enter one, such as KBOS. Station IDs are
-      on <a href="https://www.weather.gov/" target="_blank" rel="noopener">weather.gov</a> under a place's current
-      conditions.</div>
-    <label>WeatherLink (current weather from a Davis station)</label>
-    <div class="row">
-      <div><label for="wl_key">API key (v2)</label>
-        <input id="wl_key" maxlength="47" autocapitalize="off" spellcheck="false"></div>
-      <div><label for="wl_secret">API secret</label>
-        <input id="wl_secret" type="password" maxlength="47" autocomplete="off"></div>
-    </div>
-    <div class="hint">From weatherlink.com → Account → API Key v2. The secret is kept on the display and never shown
-      again; leave it empty to keep the saved one.</div>
-    <button onclick="findStations()" id="wl_find_btn">Find my stations</button>
-    <div id="wl_pick_row" hidden>
-      <label for="wl_pick">Station and outdoor sensor suite</label>
-      <select id="wl_pick"></select>
-    </div>
-    <div class="msg" id="wl_msg"></div>
-    </div>
-    <label for="tz_select">Time zone</label>
-    <select id="tz_select" onchange="tzChanged()"></select>
-    <div id="tz_custom_row" hidden>
-      <label for="tz_posix">POSIX TZ string</label>
-      <input id="tz_posix" placeholder="PST8PDT,M3.2.0,M11.1.0">
-    </div>
-    <div class="screen-only">
-    <label for="brightness">Display brightness (%)</label>
-    <input id="brightness" type="number" min="5" max="100">
-    </div>
-    <button onclick="saveTideTz()">Save</button>
-    <div class="msg" id="tide_msg"></div>
-  </section>
+    <section class="screen-only">
+      <h2>Map</h2>
+      <table id="map_status"><tr><td>Map</td><td>…</td></tr></table>
+      <label for="map_file">Chart set (<code>map_set.zip</code> from the map builder)</label>
+      <input id="map_file" type="file" accept=".zip,application/zip">
+      <button id="map_btn" onclick="uploadMap()">Upload</button>
+      <div class="msg" id="map_msg"></div>
+      <progress id="map_progress" max="1" value="0" hidden></progress>
+      <div class="hint">The chart is stored on the display's microSD card (FAT32). Uploading a chart set also sets the
+        centre position (Display tab) to the chart's centre. You can instead copy the builder's <code>ais_map</code>
+        folder to the root of the card and restart the display.</div>
+    </section>
 
-  <section>
-    <h2>Wi-Fi</h2>
-    <table id="wifi_info"><tr><td>Loading…</td><td></td></tr></table>
-    <label for="wifi_ssid">Network name (SSID)</label>
-    <input id="wifi_ssid" autocomplete="off">
-    <label for="wifi_pass">Password</label>
-    <input id="wifi_pass" type="password" autocomplete="new-password">
-    <button id="wifi_btn" onclick="saveWifi()">Connect</button>
-    <div class="msg" id="wifi_msg"></div>
-    <label for="mdns_name">Network name</label>
-    <div class="hint">The display answers at <code>http://<i>name</i>.local/</code> on its network, and announces its
-      config page and TCP server there for apps that look for them. Letters, digits and hyphens. If another device
-      already uses the name, the display adds a number (<code>ais-2</code>).</div>
-    <input id="mdns_name" maxlength="31" autocapitalize="off" spellcheck="false">
-    <button onclick="saveConfig(['mdns_name'], 'mdns_msg')">Save</button>
-    <div class="msg" id="mdns_msg"></div>
-    <div class="hint">The new network is tested before it's saved. If it fails, the display goes back to the previous network (and keeps its access point on).</div>
-  </section>
+    <section class="screen-only">
+      <h2>Flags</h2>
+      <label for="flags_file">Flags (<code>flags.zip</code> from <code>mapbuilder/make_flags.py</code>)</label>
+      <input id="flags_file" type="file" accept=".zip,application/zip">
+      <button id="flags_btn" onclick="uploadFlags()">Upload</button>
+      <div class="msg" id="flags_msg"></div>
+      <progress id="flags_progress" max="1" value="0" hidden></progress>
+      <div class="hint"><span id="flags_count"></span>Ships' country flags, shown in the vessel list and on a vessel's
+        details. Uploading replaces the flags on the card. You can instead copy the <code>flags</code> folder to the
+        root of the card.</div>
+    </section>
+  </div>
 
-  <section>
-    <h2>Display firmware</h2>
-    <table>
-      <tr><td>Board</td><td id="fw_board">…</td></tr>
-      <tr><td>Running</td><td id="fw_version">…</td></tr>
-    </table>
-    <div class="hint">Upload the <code>.bin</code> built for this board (<code id="fw_bin">firmware/build/ais_display.bin</code>)
-      to update the display; another board's firmware is refused. It restarts into the new
-      firmware on trial: if that doesn't run for a minute (it crashes, or restarts), the display goes back to the
-      current one by itself. A failed or interrupted upload changes nothing.</div>
-    <label for="fw_file">Display firmware (.bin)</label>
-    <input id="fw_file" type="file" accept=".bin,application/octet-stream">
-    <button id="fw_btn" onclick="uploadFirmware()">Update</button>
-    <progress id="fw_progress" max="1" value="0" hidden></progress>
-    <div class="msg" id="fw_msg"></div>
-  </section>
+  <!-- ===================== Network ===================== -->
+  <div class="tab" id="tab-network" hidden>
+    <section>
+      <h2>Wi-Fi</h2>
+      <table id="wifi_info"><tr><td>Loading…</td><td></td></tr></table>
+      <label for="wifi_ssid">Network name (SSID)</label>
+      <input id="wifi_ssid" autocomplete="off">
+      <label for="wifi_pass">Password</label>
+      <input id="wifi_pass" type="password" autocomplete="new-password">
+      <button id="wifi_btn" onclick="saveWifi()">Connect</button>
+      <div class="msg" id="wifi_msg"></div>
+      <div class="hint">The new network is tested before it's saved. If it fails, the display goes back to the previous network (and keeps its access point on).</div>
+    </section>
 
-  <section>
-    <h2>Wi-Fi chip firmware</h2>
-    <div class="hint">Wi-Fi runs on a separate <span class="cp_chip">ESP32-C6</span> chip with its own firmware: currently version <b id="cp_version">…</b>.
-      To update it, upload its firmware image (<code>coprocessor/build/eh_cp_ota_coprocessor_ota.bin</code>). The display restarts when it's done.
-      If an update fails part way, the old firmware keeps running.</div>
-    <label for="cp_file"><span class="cp_chip">ESP32-C6</span> firmware (.bin)</label>
-    <input id="cp_file" type="file" accept=".bin,application/octet-stream">
-    <button id="cp_btn" onclick="uploadCoprocessor()">Update</button>
-    <progress id="cp_progress" max="1" value="0" hidden></progress>
-    <div class="msg" id="cp_msg"></div>
-  </section>
+    <section>
+      <h2>Network name</h2>
+      <label for="mdns_name">Name</label>
+      <input id="mdns_name" maxlength="31" autocapitalize="off" spellcheck="false">
+      <div class="hint">The display answers at <code>http://<i>name</i>.local/</code> on its network, and announces its
+        config page and TCP server there for apps that look for them. Letters, digits and hyphens. If another device
+        already uses the name, the display adds a number (<code>ais-2</code>).</div>
+      <button onclick="saveConfig(['mdns_name'], 'mdns_msg')">Save</button>
+      <div class="msg" id="mdns_msg"></div>
+    </section>
+  </div>
 
-  <section>
-    <h2>RTL-SDR receiver</h2>
-    <table>
-      <tr><td>Dongle</td><td id="sdr_state">…</td></tr>
-      <tr><td>Decoder</td><td id="sdr_decoder">–</td></tr>
-      <tr><td>Gain</td><td id="sdr_gain_now">–</td></tr>
-      <tr><td>Packets / min (A + B)</td><td id="sdr_rates">–</td></tr>
-      <tr><td>Vessels heard</td><td id="sdr_vessels">–</td></tr>
-    </table>
-    <div class="hint">A plugged-in RTL-SDR dongle (RTL2832U with an R820T/R820T2 tuner) decodes AIS by itself, alongside the network feed.</div>
-    <label class="check"><input id="sdr_enabled" type="checkbox"> Decode AIS from the dongle</label>
-    <div class="row">
-      <div><label for="sdr_gain">Gain</label><select id="sdr_gain"></select></div>
-      <div><label for="sdr_ppm">Frequency correction (ppm)</label><input id="sdr_ppm" type="number" step="0.1" min="-200" max="200"></div>
-    </div>
-    <div class="hint">"Best fixed gain" measures the noise at each gain step when the dongle starts (up to 25 s) and
-      picks the highest gain that still leaves about 20 dB of headroom above the noise; it steps down by itself if a
-      nearby transmitter overloads it. You can also set a gain yourself
-      and compare packets per minute above. Dongles with a TCXO (such as the RTL-SDR Blog V3) need no frequency correction; cheaper ones may (the decoder
-      also corrects itself once it hears packets).</div>
-    <label class="check"><input id="sdr_bias_tee" type="checkbox"> Bias-tee: power an LNA or active antenna (4.5 V on the antenna socket, on dongles that have one, such as the RTL-SDR Blog V3)</label>
-    <button onclick="saveSdr()">Save</button>
-    <div class="msg" id="sdr_cfg_msg"></div>
-    <div class="hint" style="margin-top:16px">Recording saves the raw signal from the dongle on the USB-A port to the microSD card, for testing the
-      AIS decoder on a PC: unsigned 8-bit I/Q (the same as <code>rtl_sdr</code>), centred on 162.000 MHz at
-      288 kS/s. One minute is about 35 MB.</div>
-    <label for="sdr_seconds">Length (seconds)</label>
-    <input id="sdr_seconds" type="number" min="1" max="600" value="60" style="max-width:140px">
-    <button id="sdr_btn" onclick="startCapture()" disabled>Record</button>
-    <progress id="sdr_progress" max="1" value="0" hidden></progress>
-    <div class="msg" id="sdr_msg"></div>
-    <div id="sdr_dl" hidden><a href="/api/sdr/capture" download>Download the I/Q capture</a> <span class="hint" id="sdr_dl_size"></span>
-      · <a href="/api/sdr/capture.nmea" download>Download the NMEA log</a>
-      <span class="hint">(network feed and SDR decoder sentences heard while recording)</span></div>
-  </section>
+  <!-- ===================== AIS NMEA RX ===================== -->
+  <div class="tab" id="tab-nmea" hidden>
+    <section>
+      <h2>AIS data server</h2>
+      <table id="nmea_status"><tr><td>Loading…</td><td></td></tr></table>
+      <label class="check"><input id="net_enabled" type="checkbox"> Use this network feed</label>
+      <div class="row">
+        <div><label for="ais_host">Host name or IP</label><input id="ais_host" placeholder="192.168.1.50"></div>
+        <div style="flex:0 1 120px"><label for="ais_port">TCP port</label><input id="ais_port" type="number" min="1" max="65535"></div>
+      </div>
+      <div class="hint">NMEA 0183 over TCP. Timestamped lines are fine; unsupported messages are ignored.</div>
+      <button onclick="saveConfig(['net_enabled','ais_host','ais_port'], 'ais_msg')">Save</button>
+      <div class="msg" id="ais_msg"></div>
+    </section>
+  </div>
 
-  <section>
-    <h2>Retransmit</h2>
-    <div class="hint">Sends what the dongle decodes on to up to five places, as standard <code>!AIVDM</code>
-      sentences: AIS sharing services (MarineTraffic, AIS Friends, aiscatcher.org each give your station an address
-      and port when you register it), or chart software such as OpenCPN. The network feed isn't sent on. TCP connects
-      to the address; UDP sends each sentence as a datagram.</div>
-    <div id="fwd_rows"></div>
-    <label class="check"><input id="srv_enabled" type="checkbox"> TCP server</label>
-    <div class="hint">Serves the same sentences to up to four TCP clients that connect to this display, such as
-      OpenCPN, or another display whose AIS data server is set to <code><span class="srv_host"></span>:<span
-      class="srv_port_show">10110</span></code>.</div>
-    <div class="row">
-      <div style="flex:0 1 120px"><label for="srv_port">Port</label>
-        <input id="srv_port" type="number" min="1" max="65535"></div>
-    </div>
-    <div class="hint" id="srv_status"></div>
-    <button onclick="saveFwd()">Save</button>
-    <div class="msg" id="fwd_msg"></div>
-  </section>
+  <!-- ===================== AIS SDR RX ===================== -->
+  <div class="tab" id="tab-sdr" hidden>
+    <section>
+      <h2>RTL-SDR receiver</h2>
+      <table>
+        <tr><td>Dongle</td><td id="sdr_state">…</td></tr>
+        <tr><td>Decoder</td><td id="sdr_decoder">–</td></tr>
+        <tr><td>Gain</td><td id="sdr_gain_now">–</td></tr>
+        <tr><td>Packets / min (A + B)</td><td id="sdr_rates">–</td></tr>
+        <tr><td>Vessels heard</td><td id="sdr_vessels">–</td></tr>
+      </table>
+      <div class="hint">A plugged-in RTL-SDR dongle (RTL2832U with an R820T/R820T2 tuner) decodes AIS by itself, alongside the network feed.</div>
+    </section>
 
-  <section>
-    <h2>Memory</h2>
-    <div class="hint">Internal RAM is what runs short (the Wi-Fi link, USB and the microSD card need it); PSRAM is plentiful.
-      "Lowest" is the least there has been free since start-up. A task's unused stack is how much of it has never been
-      touched: a lot unused means the stack could be smaller.</div>
-    <table id="mem_heaps"><tr><td>Loading…</td><td></td></tr></table>
-    <table id="mem_tasks"></table>
-    <button onclick="loadMemory()">Refresh</button>
-  </section>
+    <section>
+      <h2>Receiver settings</h2>
+      <label class="check"><input id="sdr_enabled" type="checkbox"> Decode AIS from the dongle</label>
+      <div class="row">
+        <div><label for="sdr_gain">Gain</label><select id="sdr_gain"></select></div>
+        <div><label for="sdr_ppm">Frequency correction (ppm)</label><input id="sdr_ppm" type="number" step="0.1" min="-200" max="200"></div>
+      </div>
+      <div class="hint">"Best fixed gain" measures the noise at each gain step when the dongle starts (up to 25 s) and
+        picks the highest gain that still leaves about 20 dB of headroom above the noise; it steps down by itself if a
+        nearby transmitter overloads it. You can also set a gain yourself
+        and compare packets per minute. Dongles with a TCXO (such as the RTL-SDR Blog V3) need no frequency correction; cheaper ones may (the decoder
+        also corrects itself once it hears packets).</div>
+      <label class="check"><input id="sdr_bias_tee" type="checkbox"> Bias-tee: power an LNA or active antenna (4.5 V on the antenna socket, on dongles that have one, such as the RTL-SDR Blog V3)</label>
+      <button onclick="saveSdr()">Save</button>
+      <div class="msg" id="sdr_cfg_msg"></div>
+    </section>
+  </div>
 
-  <section>
-    <h2>Logs</h2>
-    <div class="hint">Saved with <b>Save logs</b> on the display's Network screen (it works without the network),
-      to the microSD card. The newest 10 are kept, each with the last crash's core dump if there was one.</div>
-    <table id="logs"><tr><td>Loading…</td><td></td></tr></table>
-    <div class="hint"><a href="/log" target="_blank">Live log</a> ·
-      <a href="/api/coredump" download>Last crash's core dump</a></div>
-  </section>
+  <!-- ===================== AIS TX ===================== -->
+  <div class="tab" id="tab-tx" hidden>
+    <section>
+      <h2>Retransmit</h2>
+      <div class="hint">Sends what the dongle decodes on to up to five places, as standard <code>!AIVDM</code>
+        sentences: AIS sharing services (MarineTraffic, AIS Friends, aiscatcher.org each give your station an address
+        and port when you register it), or chart software such as OpenCPN. The network feed isn't sent on. TCP connects
+        to the address; UDP sends each sentence as a datagram.</div>
+      <div id="fwd_rows"></div>
+      <button onclick="saveFwd('fwd_msg')">Save</button>
+      <div class="msg" id="fwd_msg"></div>
+    </section>
+
+    <section>
+      <h2>TCP server</h2>
+      <label class="check"><input id="srv_enabled" type="checkbox"> Serve decoded sentences over TCP</label>
+      <div class="hint">Serves the same sentences to up to four TCP clients that connect to this display, such as
+        OpenCPN, or another display whose AIS data server is set to <code><span class="srv_host"></span>:<span
+        class="srv_port_show">10110</span></code>.</div>
+      <div class="row">
+        <div style="flex:0 1 120px"><label for="srv_port">Port</label>
+          <input id="srv_port" type="number" min="1" max="65535"></div>
+      </div>
+      <div class="hint" id="srv_status"></div>
+      <button onclick="saveFwd('srv_msg')">Save</button>
+      <div class="msg" id="srv_msg"></div>
+    </section>
+  </div>
+
+  <!-- ===================== Display (Position & Time on a headless board) ===================== -->
+  <div class="tab" id="tab-display" hidden>
+    <section>
+      <h2>Centre position</h2>
+      <div class="hint headless-only">Distances and bearings to vessels are measured from here.</div>
+      <div class="hint screen-only">The middle of the map, and where distances to vessels are measured from. Uploading a
+        chart set sets it to the chart's centre.</div>
+      <div class="row">
+        <div><label for="center_lat">Centre latitude</label><input id="center_lat" type="number" step="any"></div>
+        <div><label for="center_lon">Centre longitude</label><input id="center_lon" type="number" step="any"></div>
+      </div>
+      <button onclick="saveConfig(['center_lat','center_lon'], 'center_msg')">Save position</button>
+      <div class="msg" id="center_msg"></div>
+    </section>
+
+    <section>
+      <h2 id="time_h2">Time &amp; screen</h2>
+      <label for="tz_select">Time zone</label>
+      <select id="tz_select" onchange="tzChanged()"></select>
+      <div id="tz_custom_row" hidden>
+        <label for="tz_posix">POSIX TZ string</label>
+        <input id="tz_posix" placeholder="PST8PDT,M3.2.0,M11.1.0">
+      </div>
+      <div class="screen-only">
+        <label for="brightness">Display brightness (%)</label>
+        <input id="brightness" type="number" min="5" max="100">
+      </div>
+      <button onclick="saveTime()">Save</button>
+      <div class="msg" id="time_msg"></div>
+    </section>
+
+    <section class="screen-only wide">
+      <h2>Tides &amp; weather</h2>
+      <table id="wx_status"><tr><td>Loading…</td><td></td></tr></table>
+      <div class="row">
+        <div>
+          <label for="tide_station">NOAA tide station ID</label>
+          <input id="tide_station" inputmode="numeric" placeholder="9447130">
+          <div class="hint">Find a station ID on <a href="https://tidesandcurrents.noaa.gov/map/" target="_blank" rel="noopener">tidesandcurrents.noaa.gov</a>.</div>
+          <div class="row">
+            <div><label for="wx_zone">NOAA marine forecast zone</label>
+              <input id="wx_zone" placeholder="PZZ135" maxlength="6" autocapitalize="characters" spellcheck="false"></div>
+            <div><label for="wx_buoy">NDBC buoy (waves)</label>
+              <input id="wx_buoy" placeholder="46088" maxlength="7" autocapitalize="characters" spellcheck="false"></div>
+          </div>
+          <div class="hint">Find your zone on the <a href="https://www.weather.gov/marine" target="_blank" rel="noopener">NWS marine
+            forecast map</a> (it looks like PZZ135), and a buoy that reports waves on
+            <a href="https://www.ndbc.noaa.gov/" target="_blank" rel="noopener">ndbc.noaa.gov</a>. Leave either empty to go without.</div>
+          <label for="wx_obs">NWS observation station (sky: cloud, rain, snow)</label>
+          <input id="wx_obs" placeholder="automatic: the nearest to the chart's centre" maxlength="7" autocapitalize="characters" spellcheck="false">
+          <div class="hint">Leave empty to use the station nearest the chart's centre, or enter one, such as KBOS. Station IDs are
+            on <a href="https://www.weather.gov/" target="_blank" rel="noopener">weather.gov</a> under a place's current
+            conditions.</div>
+        </div>
+        <div>
+          <label>WeatherLink (current weather from a Davis station)</label>
+          <div class="row">
+            <div><label for="wl_key">API key (v2)</label>
+              <input id="wl_key" maxlength="47" autocapitalize="off" spellcheck="false"></div>
+            <div><label for="wl_secret">API secret</label>
+              <input id="wl_secret" type="password" maxlength="47" autocomplete="off"></div>
+          </div>
+          <div class="hint">From weatherlink.com → Account → API Key v2. The secret is kept on the display and never shown
+            again; leave it empty to keep the saved one.</div>
+          <button onclick="findStations()" id="wl_find_btn" class="secondary">Find my stations</button>
+          <div id="wl_pick_row" hidden>
+            <label for="wl_pick">Station and outdoor sensor suite</label>
+            <select id="wl_pick"></select>
+          </div>
+          <div class="msg" id="wl_msg"></div>
+        </div>
+      </div>
+      <button onclick="saveWeather()">Save</button>
+      <div class="msg" id="tide_msg"></div>
+    </section>
+  </div>
+
+  <!-- ===================== ADS-B ===================== -->
+  <div class="tab" id="tab-adsb" hidden>
+    <section>
+      <h2>Aircraft (ADS-B)</h2>
+      <table id="adsb_status"></table>
+      <label class="check"><input id="adsb_enabled" type="checkbox"> Show aircraft from a dump1090 receiver</label>
+      <div class="row">
+        <div><label for="adsb_url">aircraft.json address</label>
+          <input id="adsb_url" placeholder="http://192.168.1.60:8080/data/aircraft.json" autocapitalize="off" spellcheck="false"></div>
+        <div style="flex:0 1 120px"><label for="adsb_range_nm">Range (nm)</label><input id="adsb_range_nm" type="number" min="1" max="250"></div>
+      </div>
+      <div class="hint">Where the receiver's web page gets its aircraft from: dump1090 (<code>--net-http-port 8080</code>)
+        serves <code>http://&lt;address&gt;:8080/data/aircraft.json</code>, dump1090-fa
+        <code>http://&lt;address&gt;/skyaware/data/aircraft.json</code>, readsb with tar1090
+        <code>http://&lt;address&gt;/tar1090/data/aircraft.json</code>. Aircraft within the range of the position show on the map.</div>
+      <button onclick="saveConfig(['adsb_enabled','adsb_url','adsb_range_nm'], 'adsb_msg')">Save</button>
+      <div class="msg" id="adsb_msg"></div>
+    </section>
+  </div>
+
+  <!-- ===================== Debug ===================== -->
+  <div class="tab" id="tab-debug" hidden>
+    <section>
+      <h2>System</h2>
+      <table id="sys_status"><tr><td>Loading…</td><td></td></tr></table>
+      <button id="restart_btn" class="secondary" onclick="restartDisplay()">Restart display</button>
+      <div class="msg" id="restart_msg"></div>
+    </section>
+
+    <section>
+      <h2>Logs</h2>
+      <div class="hint">Saved with <b>Save logs</b> on the display's Network screen (it works without the network),
+        to the microSD card. The newest 10 are kept, each with the last crash's core dump if there was one.</div>
+      <table id="logs"><tr><td>Loading…</td><td></td></tr></table>
+      <div class="hint"><a href="/log" target="_blank">Live log</a> ·
+        <a href="/api/coredump" download>Last crash's core dump</a></div>
+    </section>
+
+    <section>
+      <h2>AIS record</h2>
+      <div class="hint">Recording saves the raw signal from the dongle on the USB-A port to the microSD card, for testing the
+        AIS decoder on a PC: unsigned 8-bit I/Q (the same as <code>rtl_sdr</code>), centred on 162.000 MHz at
+        288 kS/s. One minute is about 35 MB.</div>
+      <label for="sdr_seconds">Length (seconds)</label>
+      <input id="sdr_seconds" type="number" min="1" max="600" value="60" style="max-width:140px">
+      <button id="sdr_btn" onclick="startCapture()" disabled>Record</button>
+      <progress id="sdr_progress" max="1" value="0" hidden></progress>
+      <div class="msg" id="sdr_msg"></div>
+      <div id="sdr_dl" hidden><a href="/api/sdr/capture" download>Download the I/Q capture</a> <span class="hint" id="sdr_dl_size"></span>
+        · <a href="/api/sdr/capture.nmea" download>Download the NMEA log</a>
+        <span class="hint">(network feed and SDR decoder sentences heard while recording)</span></div>
+    </section>
+
+    <section>
+      <h2>Memory</h2>
+      <div class="hint">Internal RAM is what runs short (the Wi-Fi link, USB and the microSD card need it); PSRAM is plentiful.
+        "Lowest" is the least there has been free since start-up. A task's unused stack is how much of it has never been
+        touched: a lot unused means the stack could be smaller.</div>
+      <table id="mem_heaps"><tr><td>Loading…</td><td></td></tr></table>
+      <table id="mem_tasks"></table>
+      <button class="secondary" onclick="loadMemory()">Refresh</button>
+    </section>
+  </div>
 </main>
 
 <script>
@@ -432,7 +543,7 @@ const FWD_N = 5; // FWD_DEST_MAX
 function buildFwdRows() {
   let html = "";
   for (let i = 0; i < FWD_N; i++) {
-    html += `<label class="check"><input id="fwd${i}_enabled" type="checkbox"> Destination ${i + 1}</label>
+    html += `<div class="fwd"><label class="check"><input id="fwd${i}_enabled" type="checkbox"> Destination ${i + 1}</label>
     <div class="row">
       <div style="flex:0 1 90px"><label for="fwd${i}_proto">Protocol</label>
         <select id="fwd${i}_proto"><option value="udp">UDP</option><option value="tcp">TCP</option></select></div>
@@ -441,7 +552,7 @@ function buildFwdRows() {
       <div style="flex:1 1 90px"><label for="fwd${i}_port">Port</label>
         <input id="fwd${i}_port" type="number" min="1" max="65535"></div>
     </div>
-    <div class="hint" id="fwd${i}_status"></div>`;
+    <div class="hint" id="fwd${i}_status"></div></div>`;
   }
   $("fwd_rows").innerHTML = html;
 }
@@ -498,17 +609,19 @@ function showSrvStatus(s) {
   el.className = "hint " + (s.state === "listening" ? "ok" : s.state === "error" ? "bad" : "warn");
 }
 
-function saveFwd() {
+// Retransmit and the TCP server are saved together (one config object); msgId: the
+// section whose Save was pressed.
+function saveFwd(msgId) {
   const port = parseInt($("srv_port").value, 10);
-  if (!(port >= 1 && port <= 65535)) return setMsg("fwd_msg", "TCP server: the port must be 1-65535.", "bad");
+  if (!(port >= 1 && port <= 65535)) return setMsg(msgId, "TCP server: the port must be 1-65535.", "bad");
   const list = [];
   for (let i = 0; i < FWD_N; i++) {
     const d = { enabled: $(`fwd${i}_enabled`).checked, proto: $(`fwd${i}_proto`).value,
                 host: $(`fwd${i}_host`).value.trim(), port: parseInt($(`fwd${i}_port`).value, 10) || 0 };
-    if (d.enabled && (!d.host || !d.port)) return setMsg("fwd_msg", `Destination ${i + 1}: enter an address and port before turning it on.`, "bad");
+    if (d.enabled && (!d.host || !d.port)) return setMsg(msgId, `Destination ${i + 1}: enter an address and port before turning it on.`, "bad");
     list.push(d);
   }
-  postConfig({ retransmit: list, nmea_server: { enabled: $("srv_enabled").checked, port } }, "fwd_msg");
+  postConfig({ retransmit: list, nmea_server: { enabled: $("srv_enabled").checked, port } }, msgId);
 }
 
 // WeatherLink station choice: "<station id>:<transmitter>" in the picker.
@@ -554,8 +667,17 @@ async function findStations() {
   }
 }
 
-function saveTideTz() {
-  const body = { tide_station: fieldValue("tide_station"), brightness: fieldValue("brightness") };
+function saveTime() {
+  const body = {};
+  if ($("brightness").value.trim() !== "") body.brightness = fieldValue("brightness");
+  const sel = $("tz_select").value;
+  if (sel === "custom") { body.tz_name = "Custom"; body.tz_posix = fieldValue("tz_posix"); }
+  else { body.tz_name = sel; body.tz_posix = ZONES.find(z => z[0] === sel)[1]; }
+  postConfig(body, "time_msg");
+}
+
+function saveWeather() {
+  const body = { tide_station: fieldValue("tide_station") };
   body.wx_zone = $("wx_zone").value.trim().toUpperCase();
   body.wx_buoy = $("wx_buoy").value.trim().toUpperCase();
   body.wx_obs = $("wx_obs").value.trim().toUpperCase();
@@ -571,9 +693,6 @@ function saveTideTz() {
     body.wl_tx = tx;
   }
   if (!body.wl_key) { body.wl_station = 0; body.wl_tx = 0; }
-  const sel = $("tz_select").value;
-  if (sel === "custom") { body.tz_name = "Custom"; body.tz_posix = fieldValue("tz_posix"); }
-  else { body.tz_name = sel; body.tz_posix = ZONES.find(z => z[0] === sel)[1]; }
   postConfig(body, "tide_msg").then(ok => { if (ok) $("wl_secret").value = ""; });
 }
 
@@ -720,10 +839,10 @@ function showFirmware(fw) {
   const headless = fw.display === false;
   if (headless !== document.body.classList.contains("headless")) {
     document.body.classList.toggle("headless", headless);
-    $("map_h2").textContent = headless ? "Position" : "Map";
-    $("tide_h2").innerHTML = headless ? "Time" : "Tides, weather &amp; time";
-    document.querySelector("h1").textContent = headless ? "AIS Receiver" : "AIS Display";
-    if (headless) loadVessels();
+    $("display_tab_btn").textContent = headless ? "Position & Time" : "Display";
+    $("time_h2").textContent = headless ? "Time" : "Time & screen";
+    document.querySelector("h1").textContent = document.title = headless ? "AIS Receiver" : "AIS Display";
+    if (headless && currentTab === "adsb") showTab("ais");
   }
   if (fw.board) {
     $("fw_board").textContent = `${fw.board_title} (${fw.board})`;
@@ -788,6 +907,7 @@ function showWifiInfo(w) {
   html += row("Netmask", dash(w.netmask));
   html += row("Gateway", dash(w.gateway));
   html += row("MAC address", dash(w.mac));
+  if (w.ip && w.rssi) html += row("Signal", `${w.rssi} dBm`);
   if (w.state === "connected") html += row("Internet", esc(w.internet) + (w.internet === "captive portal" ? " — enable the AP on the display's Network screen, join it from a phone and sign in there" : ""), net);
   if (w.ap_active) html += row("Access point", `on (<b>${esc(w.ap_ssid)}</b>), ` + (w.ap_left_s ? `${Math.ceil(w.ap_left_s / 60)} min left` : "until a network is set up"), "warn");
   $("wifi_info").innerHTML = html;
@@ -876,7 +996,7 @@ function weatherRows(w, now) {
 }
 
 let lastUptime = Infinity;
-// Screenless boards: the vessel table, from /api/vessels.
+// The AIS Data tab's vessel table, from /api/vessels.
 function nmFrom(lat, lon) {
   if (!cfg || lat === undefined) return Infinity;
   const r = Math.PI / 180, dlat = (lat - cfg.center_lat) * r, dlon = (lon - cfg.center_lon) * r;
@@ -884,7 +1004,7 @@ function nmFrom(lat, lon) {
   return 2 * 3440.065 * Math.asin(Math.sqrt(a));
 }
 async function loadVessels() {
-  if (!document.body.classList.contains("headless")) return;
+  if (currentTab !== "ais" || document.hidden) return;
   try {
     const list = (await api("/api/vessels")).filter(v => v.age_s < 600);
     list.forEach(v => v.nm = nmFrom(v.lat, v.lon));
@@ -912,49 +1032,55 @@ async function pollStatus() {
       loadConfig().catch(() => {});
     }
     const w = s.wifi, a = s.ais, t = s.tide, m = s.map;
-    let html = "";
+    const headless = s.firmware && s.firmware.display === false;
     $("cp_version").textContent = w.coprocessor || "unknown";
     showWifiInfo(w);
-    if (w.state === "no network") html += row("Wi-Fi", `No network set up (access point <b>${esc(w.ap_ssid)}</b>)`, "warn");
-    else html += row("Wi-Fi", `${esc(w.state)} to <b>${esc(w.ssid)}</b>` + (w.ip ? ` — ${w.ip} (${w.rssi} dBm)` : ""), w.ip ? "ok" : "warn");
-    html += row("AIS feed", esc(a.state) + (a.error && a.state !== "connected" ? ` (${esc(a.error)})` : "") +
+
+    // AIS NMEA RX
+    $("nmea_status").innerHTML = row("Feed", esc(a.state) + (a.error && a.state !== "connected" ? ` (${esc(a.error)})` : "") +
       (a.last_rx_s >= 0 ? `, data ${ago(a.last_rx_s)}` : ""), a.state === "connected" ? "ok" : a.state === "off" ? "" : "bad");
-    html += row("Messages", `${a.reports} decoded, ${a.unsupported} unsupported, ${a.ignored} ignored, ${a.bad_checksum} bad checksum`);
-    if (a.msg_types && a.msg_types.length) {
-      // Types the display doesn't use are greyed; counts are network / SDR.
-      html += row("Message types", a.msg_types.map(t =>
-        `<span style="${t.used ? "" : "opacity:.55"}">${t.type} ${esc(t.name)}: ${t.network} / ${t.sdr}</span>`).join("<br>") +
-        `<div class="hint">network / SDR, since start-up; greyed types aren't used</div>`);
-    }
-    html += row("Vessels", s.vessels);
-    const ad = s.adsb, headless = s.firmware && s.firmware.display === false;
-    if (ad && ad.state !== "off" && !headless) {
-      html += row("Aircraft", ad.state === "connected" ? `${ad.shown} within range, ${ad.heard} heard` :
-        esc(ad.state) + (ad.error ? ` (${esc(ad.error)})` : "") + (ad.last_ok_s >= 0 ? `, last data ${ago(ad.last_ok_s)}` : ""),
-        ad.state === "connected" ? "ok" : ad.state === "error" ? "bad" : "warn");
-    }
-    if (s.safety && s.safety.length) {
-      const who = m => (m.name ? `${esc(m.name)} (${m.mmsi})` : `MMSI ${m.mmsi}`);
-      html += row("Safety messages", s.safety.map(m =>
-        `<span class="${m.kind === "distress" ? "bad" : m.kind === "notice" ? "warn" : ""}">${esc(m.text)}</span>` +
-        ` <span class="hint">from ${who(m)}, ${ago(m.age_s)}${m.count > 1 ? `, ${m.count} times` : ""}</span>` +
-        (m.guess ? `<div class="hint"><b>Non-Emergency Decoding Guess</b><br>${esc(m.guess.trim()).replace(/\n/g, "<br>")}</div>` : "")).join("<br>"));
-    }
-    // A red banner at the top while there's a distress message from the last hour.
-    const dist = (s.safety || []).filter(m => m.kind === "distress" && m.age_s < 3600);
+
+    // AIS Data
+    $("ais_msgs").innerHTML = row("Messages", `${a.reports} decoded, ${a.unsupported} unsupported, ${a.ignored} ignored, ${a.bad_checksum} bad checksum`);
+    $("msg_types").innerHTML = a.msg_types && a.msg_types.length ?
+      "<tr><th>Type</th><th>Message</th><th>Network</th><th>SDR</th></tr>" + a.msg_types.map(t =>
+        `<tr class="${t.used ? "" : "unused"}"><td>${t.type}</td><td>${esc(t.name)}</td><td>${t.network.toLocaleString()}</td><td>${t.sdr.toLocaleString()}</td></tr>`).join("") : "";
+    const who = m => (m.name ? `${esc(m.name)} (${m.mmsi})` : `MMSI ${m.mmsi}`);
+    const safety = s.safety || [];
+    $("safety_list").className = safety.length ? "" : "hint";
+    $("safety_list").innerHTML = !safety.length ? "None heard since start-up." : safety.map(m =>
+      `<div style="margin-bottom:8px"><span class="${m.kind === "distress" ? "bad" : m.kind === "notice" ? "warn" : ""}">${esc(m.text)}</span>` +
+      ` <span class="hint">from ${who(m)}, ${ago(m.age_s)}${m.count > 1 ? `, ${m.count} times` : ""}</span>` +
+      (m.guess ? `<div class="hint"><b>Non-Emergency Decoding Guess</b><br>${esc(m.guess.trim()).replace(/\n/g, "<br>")}</div>` : "") + "</div>").join("");
+    // A red banner above the tabs while there's a distress message from the last hour.
+    const dist = safety.filter(m => m.kind === "distress" && m.age_s < 3600);
     $("distress").hidden = !dist.length;
-    $("distress").innerHTML = dist.map(m => `<b>&#9888; DISTRESS:</b> ${esc(m.text)} — from ` +
-      (m.name ? `${esc(m.name)} (${m.mmsi})` : `MMSI ${m.mmsi}`) + `, ${ago(m.age_s)}`).join("<br>");
-    html += row("Remembered vessels", cacheStatus(s.vessel_cache), s.vessel_cache.state === "error" ? "bad" : s.vessel_cache.state === "no card" ? "warn" : "");
-    let tide = esc(t.state);
-    if (t.next) tide = `next ${t.next.high ? "high" : "low"} ${fmtTime(t.next.time)}, ${t.next.height_ft.toFixed(1)} ft`;
-    if (t.error) tide += ` (${esc(t.error)})`;
-    if (!headless) html += row("Tide" + (t.name ? ` — ${esc(t.name)}` : ""), tide, t.state === "ok" ? "" : "warn");
-    if (!headless) html += weatherRows(s.weather, s.system.time);
-    if (!headless) html += row("Map", m.radii_nm ? `${m.radii_nm.length} zoom levels (${m.radii_nm.join(", ")} nm), centre ${m.center_lat.toFixed(4)}, ${m.center_lon.toFixed(4)}` : "none on the card", m.radii_nm ? "" : "warn");
-    html += row("microSD card", m.card ? `${(m.storage_free / 1048576).toFixed(0)} MB free of ${(m.storage_total / 1048576).toFixed(0)} MB` : "not found (insert a FAT32 card and restart)", m.card ? "" : "bad");
-    html += row("Uptime", ago(s.system.uptime_s).replace(" ago", "") + `, free RAM ${Math.round(s.system.heap_internal / 1024)} KiB + ${Math.round(s.system.heap_psram / 1048576)} MiB PSRAM`);
-    $("status").innerHTML = html;
+    $("distress").innerHTML = dist.map(m => `<b>&#9888; DISTRESS:</b> ${esc(m.text)} — from ${who(m)}, ${ago(m.age_s)}`).join("<br>");
+    $("vessel_summary").innerHTML = row("Vessels", s.vessels) +
+      row("Remembered vessels", cacheStatus(s.vessel_cache), s.vessel_cache.state === "error" ? "bad" : s.vessel_cache.state === "no card" ? "warn" : "");
+
+    // ADS-B
+    const ad = s.adsb;
+    $("adsb_status").innerHTML = !ad || headless ? "" : row("Aircraft", ad.state === "off" ? "off" :
+      ad.state === "connected" ? `${ad.shown} within range, ${ad.heard} heard` :
+      esc(ad.state) + (ad.error ? ` (${esc(ad.error)})` : "") + (ad.last_ok_s >= 0 ? `, last data ${ago(ad.last_ok_s)}` : ""),
+      ad.state === "connected" ? "ok" : ad.state === "error" ? "bad" : ad.state === "off" ? "" : "warn");
+
+    // Display: tides & weather; Uploads: the map on the card
+    if (!headless) {
+      let tide = esc(t.state);
+      if (t.next) tide = `next ${t.next.high ? "high" : "low"} ${fmtTime(t.next.time)}, ${t.next.height_ft.toFixed(1)} ft`;
+      if (t.error) tide += ` (${esc(t.error)})`;
+      $("wx_status").innerHTML = row("Tide" + (t.name ? ` — ${esc(t.name)}` : ""), tide, t.state === "ok" ? "" : "warn") +
+        weatherRows(s.weather, s.system.time);
+      $("map_status").innerHTML = row("Map", m.radii_nm ? `${m.radii_nm.length} zoom levels (${m.radii_nm.join(", ")} nm), centre ${m.center_lat.toFixed(4)}, ${m.center_lon.toFixed(4)}` : "none on the card", m.radii_nm ? "" : "warn");
+    }
+
+    // Debug
+    $("sys_status").innerHTML =
+      row("microSD card", m.card ? `${(m.storage_free / 1048576).toFixed(0)} MB free of ${(m.storage_total / 1048576).toFixed(0)} MB` : "not found (insert a FAT32 card and restart)", m.card ? "" : "bad") +
+      row("Uptime", ago(s.system.uptime_s).replace(" ago", "")) +
+      row("Free RAM", `${Math.round(s.system.heap_internal / 1024)} KiB + ${Math.round(s.system.heap_psram / 1048576)} MiB PSRAM`);
     showSdr(s.sdr, s.receivers);
     showFwdStatus(s.retransmit);
     showSrvStatus(s.nmea_server);
@@ -973,11 +1099,27 @@ async function pollStatus() {
   }
 }
 
+// Tabs: the open one is kept in the address (#sdr), so a reload or a bookmark comes back to it.
+let currentTab = null;
+function showTab(name) {
+  const btn = document.querySelector(`#tabs button[data-tab="${name}"]`);
+  if (!btn || getComputedStyle(btn).display === "none") name = "ais";
+  currentTab = name;
+  document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("active", b.dataset.tab === name));
+  document.querySelectorAll(".tab").forEach(t => t.hidden = t.id !== "tab-" + name);
+  if (location.hash !== "#" + name) history.replaceState(null, "", "#" + name);
+  if (name === "ais") loadVessels();
+  if (name === "debug") { loadMemory(); loadLogs(); }
+}
+document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => showTab(b.dataset.tab));
+window.addEventListener("hashchange", () => showTab(location.hash.slice(1)));
+showTab(location.hash.slice(1));
+
 fillTz();
 fillGains();
 buildFwdRows();
 document.querySelectorAll(".srv_host").forEach(e => e.textContent = location.hostname);
-loadConfig().catch(e => setMsg("ais_msg", "Could not load settings: " + e.message, "bad"));
+loadConfig().then(loadVessels).catch(e => { $("page_msg").hidden = false; setMsg("page_msg", "Could not load settings: " + e.message, "bad"); });
 pollStatus();
 setInterval(pollStatus, 3000);
 
