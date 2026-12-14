@@ -454,6 +454,7 @@ static esp_err_t status_get(httpd_req_t *req)
         cJSON_AddNumberToObject(sj2, "b", rx.total[i][1]);
         cJSON_AddNumberToObject(sj2, "a_min", rx.last_min[i][0]);
         cJSON_AddNumberToObject(sj2, "b_min", rx.last_min[i][1]);
+        cJSON_AddNumberToObject(sj2, "last_s", rx.last_us[i] ? (now_us - rx.last_us[i]) / 1000000 : -1);
     }
     int net_only, sdr_only, both;
     vessel_db_source_counts(&net_only, &sdr_only, &both);

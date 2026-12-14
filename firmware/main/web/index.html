@@ -61,12 +61,27 @@
               padding:8px 10px; font:12px/1.4 ui-monospace, Menlo, Consolas, monospace; white-space:pre-wrap; word-break:break-all; }
   #live_log .E { color:var(--bad); } #live_log .W { color:var(--warn); }
   img.flag { width:24px; height:18px; vertical-align:middle; border-radius:2px; }
+  /* Status icons at the top right: green working, grey on but not connected, crossed out when off. */
+  header .top { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:4px 16px; margin-bottom:8px; }
+  header h1 { margin:0; }
+  #status_icons { display:flex; align-items:center; gap:2px; flex-wrap:wrap; }
+  #status_icons a { position:relative; display:inline-flex; align-items:center; padding:3px; border-radius:6px;
+                    color:var(--muted); text-decoration:none; }
+  #status_icons a:hover { background:#1b2b3f; }
+  #status_icons a.ok { color:var(--ok); }
+  #status_icons a.on { color:var(--fg); }
+  #status_icons a.off { opacity:.6; }
+  #status_icons svg { width:22px; height:22px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
+  #status_icons .dim { opacity:.3; }
+  #status_icons .num { position:absolute; right:0; bottom:0; font:700 10px/1 system-ui, sans-serif; }
+  #status_icons .ap { font:700 9px/1 system-ui, sans-serif; border:1px solid currentColor; border-radius:3px; padding:1px 2px; margin-left:1px; }
+  #status_icons .sep { width:1px; height:18px; background:#33475e; margin:0 6px; }
   .fwd { border-top:1px solid #26384d; margin-top:12px; padding-top:2px; }
 </style>
 </head>
 <body>
 <header><div class="inner">
-  <h1>AIS Display</h1>
+  <div class="top"><h1>AIS Display</h1><div id="status_icons"></div></div>
   <nav id="tabs">
     <button data-tab="ais">AIS Data</button>
     <button data-tab="uploads">Uploads</button>
@@ -492,8 +507,16 @@ function fillGains() {
   for (const g of SDR_GAINS) sel.add(new Option((g / 10).toFixed(1) + " dB", String(g)));
 }
 
+// The page is headed with the display's network name (Network tab), or what kind of board it is
+// until one is set.
+function showTitle() {
+  const name = cfg.mdns_name || (document.body.classList.contains("headless") ? "AIS Receiver" : "AIS Display");
+  document.querySelector("h1").textContent = document.title = name;
+}
+
 function showConfig(c) {
   cfg = c;
+  showTitle();
   for (const k of ["net_enabled", "sdr_enabled", "sdr_bias_tee", "adsb_enabled"]) {
     if (k in c && document.activeElement !== $(k)) $(k).checked = c[k];
   }
@@ -860,7 +883,7 @@ function showFirmware(fw) {
     document.body.classList.toggle("headless", headless);
     $("display_tab_btn").textContent = headless ? "Position & Time" : "Display";
     $("time_h2").textContent = headless ? "Time" : "Time & screen";
-    document.querySelector("h1").textContent = document.title = headless ? "AIS Receiver" : "AIS Display";
+    showTitle();
     if (headless && currentTab === "adsb") showTab("ais");
   }
   if (fw.board) {
@@ -1014,6 +1037,62 @@ function weatherRows(w, now) {
   return html;
 }
 
+// ---- Status icons at the top right ----
+const ICON = {
+  globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
+  client: '<path d="M4 15v5h16v-5M12 3v11M8 10l4 4 4-4"/>',   // data coming in
+  server: '<rect x="4" y="4" width="16" height="6" rx="1"/><rect x="4" y="14" width="16" height="6" rx="1"/><path d="M8 7h.01M8 17h.01"/>',
+  send: '<path d="M12 20V5M6 11l6-6 6 6"/>',
+  sdr: '<path d="M12 11v10M9 21h6"/><circle cx="12" cy="9" r="1.5"/><path d="M8.5 5.5a5 5 0 0 0 0 7M15.5 5.5a5 5 0 0 1 0 7M5.5 2.5a9 9 0 0 0 0 13M18.5 2.5a9 9 0 0 1 0 13"/>',
+  x: '<path d="M3 3l18 18"/>',
+};
+// cls: "ok" (green), "on" (normal), "" (grey), "off" (grey, struck through).
+function icon(tab, cls, tip, body, extra) {
+  return `<a href="#${tab}" class="${cls}" title="${esc(tip)}"><svg viewBox="0 0 24 24">${body}${cls === "off" ? ICON.x : ""}</svg>${extra || ""}</a>`;
+}
+function wifiBars(rssi, live) {
+  const n = !live ? 0 : rssi >= -55 ? 4 : rssi >= -67 ? 3 : rssi >= -78 ? 2 : 1;
+  return [5, 9, 13, 17].map((h, i) =>
+    `<rect x="${2 + i * 5.5}" y="${21 - h}" width="3.5" height="${h}" rx="1" ${i < n ? 'fill="currentColor"' : 'class="dim"'}/>`).join("");
+}
+function showIcons(s) {
+  const w = s.wifi, a = s.ais, r = s.sdr, x = s.receivers;
+  let h = "";
+  // Wi-Fi: signal bars; crossed out with no network set up; a small AP tag while the access point is on.
+  const live = w.state === "connected" && !!w.ip;
+  const apTip = w.ap_active ? `; access point ${w.ap_ssid} on` : "";
+  h += icon("network", w.state === "no network" ? "off" : live ? "on" : "",
+    (w.state === "no network" ? "Wi-Fi: no network set up" : live ? `Wi-Fi: ${w.ssid}, ${w.rssi} dBm` : `Wi-Fi: ${w.state} to ${w.ssid}`) + apTip,
+    wifiBars(w.rssi, live), w.ap_active ? '<span class="ap">AP</span>' : "");
+  if (w.internet === "online") h += icon("network", "on", "Internet reachable", ICON.globe);
+  h += '<span class="sep"></span>';
+  // NMEA client (the AIS data server feed)
+  h += icon("nmea", a.state === "off" ? "off" : a.state === "connected" ? "ok" : "",
+    `AIS data server: ${a.state}` + (a.last_rx_s >= 0 ? `, data ${ago(a.last_rx_s)}` : ""), ICON.client);
+  // SDR: green when it decoded something in the last 3 minutes; crossed out without a dongle.
+  if (r) {
+    const present = r.state === "receiving" || r.state === "recording";
+    const last = x && x.sdr ? x.sdr.last_s : -1;
+    h += icon("sdr", !present ? "off" : last >= 0 && last < 180 ? "ok" : "",
+      `SDR: ${r.state}` + (present ? (last >= 0 ? `, last packet ${ago(last)}` : ", no packets yet") : ""), ICON.sdr);
+  }
+  h += '<span class="sep"></span>';
+  // TCP server: green with a client connected.
+  const sv = s.nmea_server;
+  if (sv) h += icon("tx", sv.state === "off" ? "off" : sv.clients && sv.clients.length ? "ok" : "",
+    sv.state === "off" ? "TCP server: off" : sv.state === "listening" ?
+      `TCP server: port ${sv.port}, ${sv.clients.length} client${sv.clients.length === 1 ? "" : "s"}` : `TCP server: ${sv.error || sv.state}`,
+    ICON.server);
+  // Retransmit slots: green once sending, grey while it can't.
+  (s.retransmit || []).forEach((d, i) => {
+    const host = cfg.retransmit && cfg.retransmit[i] ? `${cfg.retransmit[i].host}:${cfg.retransmit[i].port}` : "";
+    const tip = `Retransmit ${i + 1}` + (host && d.state !== "off" ? ` (${host})` : "") + ": " +
+      (d.state === "sending" ? `sending, ${d.sent_per_min} in the last minute` : d.state === "error" ? `${d.error || "error"}, retrying` : d.state);
+    h += icon("tx", d.state === "off" ? "off" : d.state === "sending" && d.sent > 0 ? "ok" : "", tip, ICON.send, `<span class="num">${i + 1}</span>`);
+  });
+  $("status_icons").innerHTML = h;
+}
+
 let lastUptime = Infinity;
 // The AIS Data tab's vessel table, from /api/vessels.
 function nmFrom(lat, lon) {
@@ -1116,6 +1195,7 @@ async function pollStatus() {
       row("microSD card", m.card ? `${(m.storage_free / 1048576).toFixed(0)} MB free of ${(m.storage_total / 1048576).toFixed(0)} MB` : "not found (insert a FAT32 card and restart)", m.card ? "" : "bad") +
       row("Uptime", ago(s.system.uptime_s).replace(" ago", "")) +
       row("Free RAM", `${Math.round(s.system.heap_internal / 1024)} KiB + ${Math.round(s.system.heap_psram / 1048576)} MiB PSRAM`);
+    showIcons(s);
     showSdr(s.sdr, s.receivers);
     showFwdStatus(s.retransmit);
     showSrvStatus(s.nmea_server);

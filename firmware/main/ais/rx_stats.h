@@ -10,6 +10,7 @@ typedef enum { RX_NET, RX_SDR, RX_NSRC } rx_source_t;
 typedef struct {
     uint32_t total[RX_NSRC][2];     // since boot, channel A and B
     uint32_t last_min[RX_NSRC][2];  // in the last minute (to the nearest 10 s)
+    int64_t last_us[RX_NSRC];       // esp_timer time of the last message, 0 if none yet
 } rx_stats_t;
 
 // Count one complete AIS message heard on channel ('A'/'1' or 'B'/'2'; others
