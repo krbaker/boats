@@ -182,7 +182,7 @@
       <div class="msg" id="cp_msg"></div>
     </section>
 
-    <section class="screen-only">
+    <section>
       <h2>Map</h2>
       <table id="map_status"><tr><td>Map</td><td>…</td></tr></table>
       <label for="map_file">Chart set (<code>map_set.zip</code> from the map builder)</label>
@@ -191,7 +191,7 @@
       <div class="msg" id="map_msg"></div>
       <progress id="map_progress" max="1" value="0" hidden></progress>
       <div class="hint">The chart is stored on the display's microSD card (FAT32). Uploading a chart set also sets the
-        centre position (Display tab) to the chart's centre. You can instead copy the builder's <code>ais_map</code>
+        centre position to the chart's centre. You can instead copy the builder's <code>ais_map</code>
         folder to the root of the card and restart the display.</div>
     </section>
 
@@ -1789,8 +1789,8 @@ async function pollStatus() {
       if (t.error) tide += ` (${esc(t.error)})`;
       $("wx_status").innerHTML = row("Tide" + (t.name ? ` — ${esc(t.name)}` : ""), tide, t.state === "ok" ? "" : "warn") +
         weatherRows(s.weather, s.system.time);
-      $("map_status").innerHTML = row("Map", m.radii_nm ? `${m.radii_nm.length} zoom levels (${m.radii_nm.join(", ")} nm), centre ${m.center_lat.toFixed(4)}, ${m.center_lon.toFixed(4)}` : "none on the card", m.radii_nm ? "" : "warn");
     }
+    $("map_status").innerHTML = row("Map", m.radii_nm ? `${m.radii_nm.length} zoom levels (${m.radii_nm.join(", ")} nm), centre ${m.center_lat.toFixed(4)}, ${m.center_lon.toFixed(4)}` : "none on the card", m.radii_nm ? "" : "warn");
 
     // Debug
     $("sys_status").innerHTML =
