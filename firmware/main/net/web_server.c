@@ -580,7 +580,29 @@ static esp_err_t vessels_get(httpd_req_t *req)
 // internal RAM is fragmented; Wi-Fi, not this, sets the speed.
 #define DOWNLOAD_CHUNK (4 * 1024)
 
-// A map_set.zip or flags.zip, unpacked onto the card as it arrives.
+// A zip up to this size is received whole into PSRAM and only then unpacked
+// onto the card, so the card isn't written while the Wi-Fi chip is busy with
+// the upload: the card and the Wi-Fi chip share the P4's SDMMC controller and
+// 3.3 V, and writes during uploads left the card stuck mid-write. Bigger zips,
+// or when PSRAM is short, are unpacked as they arrive.
+#define ZIP_BUFFER_MAX      (16 * 1024 * 1024)
+#define ZIP_PSRAM_SPARE     (4 * 1024 * 1024)   // left free for everything else
+
+// Receives the whole body into buf; false if the connection went.
+static bool recv_all(httpd_req_t *req, char *buf, int len)
+{
+    int got = 0;
+    while (got < len) {
+        int n = httpd_req_recv(req, buf + got, MIN(len - got, UPLOAD_CHUNK));
+        if (n == HTTPD_SOCK_ERR_TIMEOUT) continue;
+        if (n <= 0) return false;
+        got += n;
+    }
+    return true;
+}
+
+// A map_set.zip or flags.zip: buffered in PSRAM, or unpacked onto the card as
+// it arrives.
 static esp_err_t zip_post(httpd_req_t *req, map_upload_kind_t kind)
 {
     const char *zip = kind == MAP_UPLOAD_FLAGS ? "flags" : "map";
@@ -599,7 +621,33 @@ static esp_err_t zip_post(httpd_req_t *req, map_upload_kind_t kind)
     map_upload_t *u = map_upload_begin(kind, msg, sizeof(msg));
     if (!u) return send_error(req, "500 Internal Server Error", msg);
 
+    char *whole = NULL;
+    if (req->content_len <= ZIP_BUFFER_MAX &&
+        heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) >= (size_t)req->content_len + ZIP_PSRAM_SPARE) {
+        whole = heap_caps_malloc(req->content_len, MALLOC_CAP_SPIRAM);
+    }
+    if (whole) {
+        ESP_LOGI(TAG, "%s upload: receiving %d bytes into PSRAM", zip, (int)req->content_len);
+        if (!recv_all(req, whole, req->content_len)) {
+            free(whole);
+            map_upload_abort(u);
+            return ESP_FAIL; // connection is gone
+        }
+        ESP_LOGI(TAG, "%s upload: received; writing to the microSD card", zip);
+        map_upload_feed(u, (uint8_t *)whole, req->content_len); // a failure is reported by finish
+        free(whole);
+        if (map_upload_finish(u, msg, sizeof(msg)) != ESP_OK) {
+            ESP_LOGW(TAG, "%s upload rejected: %s", zip, msg);
+            return send_error(req, "400 Bad Request", msg);
+        }
+        return config_get(req);
+    }
+
     char *buf = malloc(UPLOAD_CHUNK);
+    if (!buf) {
+        map_upload_abort(u);
+        return send_error(req, "500 Internal Server Error", "out of memory");
+    }
     int remaining = req->content_len;
     esp_err_t err = ESP_OK;
     while (remaining > 0) {
