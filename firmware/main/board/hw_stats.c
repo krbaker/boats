@@ -5,6 +5,7 @@
 #include "board.h"
 #include "driver/temperature_sensor.h"
 #include "esp_log.h"
+#include "esp_memory_utils.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "sd_protocol_defs.h"
@@ -24,14 +25,37 @@ static volatile int s_last_error;
 esp_err_t __real_sdmmc_write_sectors(sdmmc_card_t *card, const void *src, size_t start_sector, size_t sector_count);
 esp_err_t __real_sdmmc_read_sectors(sdmmc_card_t *card, void *dst, size_t start_sector, size_t sector_count);
 
+// The last write that worked, logged with the first one that fails: the card
+// can be left stuck by the write before the one that reports the error.
+static struct {
+    const void *src;
+    size_t sector, count;
+} s_last_ok;
+
+static const char *where(const void *p)
+{
+    return esp_ptr_external_ram(p) ? "PSRAM" : esp_ptr_internal(p) ? "internal" : "other";
+}
+
 esp_err_t __wrap_sdmmc_write_sectors(sdmmc_card_t *card, const void *src, size_t start_sector, size_t sector_count)
 {
     esp_err_t err = __real_sdmmc_write_sectors(card, src, start_sector, sector_count);
-    if (err != ESP_OK) {
-        s_write_errors++;
-        s_last_error = err;
-        s_last_error_us = esp_timer_get_time();
+    if (err == ESP_OK) {
+        s_last_ok.src = src;
+        s_last_ok.sector = start_sector;
+        s_last_ok.count = sector_count;
+        return err;
     }
+    if (s_write_errors++ == 0) {
+        ESP_LOGW(TAG, "first failed write: sector %u x %u from %p (%s, %u-byte aligned): %s",
+                 (unsigned)start_sector, (unsigned)sector_count, src, where(src),
+                 (unsigned)((uintptr_t)src & -(uintptr_t)src), esp_err_to_name(err));
+        ESP_LOGW(TAG, "the write before it: sector %u x %u from %p (%s, %u-byte aligned)",
+                 (unsigned)s_last_ok.sector, (unsigned)s_last_ok.count, s_last_ok.src, where(s_last_ok.src),
+                 (unsigned)((uintptr_t)s_last_ok.src & -(uintptr_t)s_last_ok.src));
+    }
+    s_last_error = err;
+    s_last_error_us = esp_timer_get_time();
     return err;
 }
 

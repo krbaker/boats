@@ -57,7 +57,7 @@ esp_err_t board_sdcard_mount(void)
     slot.d1 = GPIO_NUM_40;
     slot.d2 = GPIO_NUM_41;
     slot.d3 = GPIO_NUM_42;
-    slot.flags |= SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
+    // No internal pull-ups, as the BSP: the board has 51 kΩ ones (R8-R13).
 
     // As the BSP: never format a card that won't mount.
     const esp_vfs_fat_sdmmc_mount_config_t mount = {
