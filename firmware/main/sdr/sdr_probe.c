@@ -961,7 +961,9 @@ static void probe_task(void *arg)
     ESP_ERROR_CHECK(usb_host_client_register(&cfg, &s_client));
     usb_host_transfer_alloc(sizeof(usb_setup_packet_t) + 64, 0, &s_ctrl);
     s_ctrl_done = xSemaphoreCreateBinary();
-    xTaskCreatePinnedToCore(event_task, "sdr_usb_ev", 4096, NULL, 6, NULL, 1);
+    // Above the decoder (8): it hands over the USB transfers, so a busy decoder
+    // mustn't hold it up and drop samples. Its work is brief.
+    xTaskCreatePinnedToCore(event_task, "sdr_usb_ev", 4096, NULL, 9, NULL, 1);
 
     // A dongle plugged in at boot was enumerated before this client registered,
     // so no NEW_DEV event comes for it: look for it directly.
@@ -1000,7 +1002,9 @@ void sdr_probe_start(void)
     }
     ais_demod_init(s_demod, on_sentence, NULL);
     s_events = settings_subscribe();
-    xTaskCreatePinnedToCore(decode_task, "sdr_decode", 5120, NULL, 3, &s_dec_task, 1);
+    // 8: above everything else on core 1, including the Tailscale tasks
+    // MicroLink pins there (7 and 5), which then run only while it waits.
+    xTaskCreatePinnedToCore(decode_task, "sdr_decode", 5120, NULL, 8, &s_dec_task, 1);
     xTaskCreatePinnedToCore(probe_task, "sdr_probe", 6144, NULL, 4, &s_probe_task, 1);
 }
 

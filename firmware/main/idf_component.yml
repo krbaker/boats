@@ -17,3 +17,5 @@ dependencies:
   espressif/esp_hosted: "==3.1.0"
   joltwallet/littlefs: "^1.22"
   espressif/mdns: "^1.8"
+  # Tailscale client, a test (net/tailscale.c): off unless an auth key is set in menuconfig.
+  camm2325/microlink: "^2.3.0"

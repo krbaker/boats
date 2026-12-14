@@ -35,6 +35,7 @@
 #include "sdr_probe.h"
 #include "settings.h"
 #include "settings_json.h"
+#include "tailscale.h"
 #include "tide.h"
 #include "vessel_db.h"
 #include "weather.h"
@@ -311,6 +312,12 @@ static esp_err_t status_get(httpd_req_t *req)
     char cpv[24];
     cp_update_version(cpv, sizeof(cpv));
     cJSON_AddStringToObject(wj, "coprocessor", cpv);
+    tailscale_status_t ts;
+    tailscale_get_status(&ts);
+    cJSON *tsj = cJSON_AddObjectToObject(o, "tailscale");
+    cJSON_AddStringToObject(tsj, "state", ts.state);
+    cJSON_AddStringToObject(tsj, "ip", ts.ip);
+    cJSON_AddNumberToObject(tsj, "peers", ts.peers);
 
     nmea_status_t n;
     nmea_client_get_status(&n);

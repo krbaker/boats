@@ -940,7 +940,7 @@ function ago(s) {
 
 function fmtTime(t) { return new Date(t * 1000).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" }); }
 
-function showWifiInfo(w) {
+function showWifiInfo(w, ts) {
   const dash = v => v ? esc(v) : "—";
   const net = { "online": "ok", "captive portal": "warn", "offline": "bad" }[w.internet] || "";
   let html = row("Network", w.state === "no network" ? "none set up" : `${esc(w.ssid)} (${esc(w.state)})`);
@@ -951,6 +951,9 @@ function showWifiInfo(w) {
   html += row("MAC address", dash(w.mac));
   if (w.ip && w.rssi) html += row("Signal", `${w.rssi} dBm`);
   if (w.state === "connected") html += row("Internet", esc(w.internet) + (w.internet === "captive portal" ? " — enable the AP on the display's Network screen, join it from a phone and sign in there" : ""), net);
+  if (ts && ts.state !== "off") html += row("Tailscale", ts.ip ?
+    `<a href="http://${esc(ts.ip)}/">${esc(ts.ip)}</a>, ${ts.peers} peer${ts.peers === 1 ? "" : "s"}` : esc(ts.state),
+    ts.state === "connected" ? "ok" : /error|failed|login/.test(ts.state) ? "bad" : "warn");
   if (w.ap_active) html += row("Access point", `on (<b>${esc(w.ap_ssid)}</b>), ` + (w.ap_left_s ? `${Math.ceil(w.ap_left_s / 60)} min left` : "until a network is set up"), "warn");
   $("wifi_info").innerHTML = html;
 }
@@ -1162,7 +1165,7 @@ async function pollStatus() {
     const w = s.wifi, a = s.ais, t = s.tide, m = s.map;
     const headless = s.firmware && s.firmware.display === false;
     $("cp_version").textContent = w.coprocessor || "unknown";
-    showWifiInfo(w);
+    showWifiInfo(w, s.tailscale);
 
     // AIS NMEA RX
     $("nmea_status").innerHTML = row("Feed", esc(a.state) + (a.error && a.state !== "connected" ? ` (${esc(a.error)})` : "") +
