@@ -26,6 +26,7 @@
 #include "nmea_client.h"
 #include "sdr_probe.h"
 #include "settings.h"
+#include "tailscale.h"
 #include "tide.h"
 #include "vessel_db.h"
 #include "weather.h"
@@ -109,6 +110,7 @@ void app_main(void)
     wifi_mgr_start();
     if (ap_requested) wifi_mgr_ap(true);
     mdns_adv_start(); // after wifi_mgr_start: needs its network interfaces and event loop
+    tailscale_start(); // only with an auth key in menuconfig; joins once Wi-Fi has an address
     tide_start(); // the clock and time zone, on every board; tides only with a screen
 #if CONFIG_AIS_HAS_DISPLAY
     // Only drawn on the screen: a screenless board fetches none of it. Their
