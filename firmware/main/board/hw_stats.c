@@ -37,9 +37,22 @@ static const char *where(const void *p)
     return esp_ptr_external_ram(p) ? "PSRAM" : esp_ptr_internal(p) ? "internal" : "other";
 }
 
+// TEST: write one sector at a time. On the headless board the first
+// multi-sector write (CMD25) left the card stuck receiving data, while
+// single-sector writes (CMD24) before it all worked. Slower, but if uploads
+// then work, multi-block writes are the trigger.
+#define SD_SINGLE_SECTOR_WRITES 1
+
 esp_err_t __wrap_sdmmc_write_sectors(sdmmc_card_t *card, const void *src, size_t start_sector, size_t sector_count)
 {
-    esp_err_t err = __real_sdmmc_write_sectors(card, src, start_sector, sector_count);
+    esp_err_t err = ESP_OK;
+#if SD_SINGLE_SECTOR_WRITES
+    for (size_t i = 0; i < sector_count && err == ESP_OK; i++) {
+        err = __real_sdmmc_write_sectors(card, (const uint8_t *)src + i * card->csd.sector_size, start_sector + i, 1);
+    }
+#else
+    err = __real_sdmmc_write_sectors(card, src, start_sector, sector_count);
+#endif
     if (err == ESP_OK) {
         s_last_ok.src = src;
         s_last_ok.sector = start_sector;
