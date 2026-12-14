@@ -957,6 +957,20 @@ function showWifiInfo(w) {
 function row(k, v, cls) { return `<tr><td>${k}</td><td class="${cls || ""}">${v}</td></tr>`; }
 function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]); }
 
+// The Debug tab's microSD rows: the card and its link, the state it reports, and errors since boot.
+function sdRows(sd) {
+  if (!sd || !sd.present) return "";
+  const link = `${esc(sd.name)} · ${(sd.size / 1e9).toFixed(1)} GB · ${(sd.freq_khz / 1000).toFixed(0)} MHz, ${sd.bus_width}-bit`;
+  let state;
+  if (sd.state == null) state = row("Card state", "not answering", "bad");
+  else if (sd.state === 6) state = row("Card state", `${esc(sd.state_name)}: stuck mid-write; restart the display (${sd.status})`, "bad");
+  else state = row("Card state", `${esc(sd.state_name)} (${sd.status})`, [4, 5, 7].includes(sd.state) ? "" : "warn");
+  const n = sd.write_errors + sd.read_errors;
+  const errs = n === 0 ? row("Card errors", "none since boot") :
+    row("Card errors", `${sd.write_errors} write, ${sd.read_errors} read since boot; last ${ago(sd.last_error_ago_s)} (${esc(sd.last_error)})`, "bad");
+  return row("Card link", link) + state + errs;
+}
+
 function cacheStatus(c) {
   if (c.state === "loading") return "loading…";
   let t = `${c.vessels.toLocaleString()} of ${c.capacity.toLocaleString()}`;
@@ -1194,7 +1208,10 @@ async function pollStatus() {
     $("sys_status").innerHTML =
       row("microSD card", m.card ? `${(m.storage_free / 1048576).toFixed(0)} MB free of ${(m.storage_total / 1048576).toFixed(0)} MB` : "not found (insert a FAT32 card and restart)", m.card ? "" : "bad") +
       row("Uptime", ago(s.system.uptime_s).replace(" ago", "")) +
-      row("Free RAM", `${Math.round(s.system.heap_internal / 1024)} KiB + ${Math.round(s.system.heap_psram / 1048576)} MiB PSRAM`);
+      row("Free RAM", `${Math.round(s.system.heap_internal / 1024)} KiB + ${Math.round(s.system.heap_psram / 1048576)} MiB PSRAM`) +
+      row("Last reset", esc(s.system.reset_reason || "?"), s.system.reset_reason && s.system.reset_reason.startsWith("brownout") ? "bad" : "") +
+      (s.system.temp_c != null ? row("Chip temperature", `${s.system.temp_c.toFixed(1)} °C`, s.system.temp_c >= 75 ? "warn" : "") : "") +
+      sdRows(s.system.sd);
     showIcons(s);
     showSdr(s.sdr, s.receivers);
     showFwdStatus(s.retransmit);

@@ -28,6 +28,8 @@ static const char *TAG = "board";
 #define SD_POWER_GPIO   GPIO_NUM_45     // low: the card has power
 #define SD_LDO_CHAN     4
 
+static sdmmc_card_t *s_card;
+
 esp_err_t board_sdcard_mount(void)
 {
     gpio_config_t pwr = {.pin_bit_mask = 1ULL << SD_POWER_GPIO, .mode = GPIO_MODE_OUTPUT};
@@ -63,8 +65,12 @@ esp_err_t board_sdcard_mount(void)
         .max_files = 5,
         .allocation_unit_size = 64 * 1024,
     };
-    sdmmc_card_t *card;
-    return esp_vfs_fat_sdmmc_mount("/sdcard", &host, &slot, &mount, &card);
+    return esp_vfs_fat_sdmmc_mount("/sdcard", &host, &slot, &mount, &s_card);
+}
+
+sdmmc_card_t *board_sdcard(void)
+{
+    return s_card;
 }
 
 static void usb_lib_task(void *arg)

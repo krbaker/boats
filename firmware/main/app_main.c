@@ -5,6 +5,7 @@
 #include "sdkconfig.h"
 
 #include "board.h"
+#include "hw_stats.h"
 #if CONFIG_AIS_HAS_DISPLAY
 #include "bsp/esp-bsp.h"
 #include "map_tiles.h"
@@ -69,6 +70,7 @@ static void log_last_reset(void)
 void app_main(void)
 {
     log_buf_init();
+    hw_stats_init();
     ESP_LOGI(TAG, "AIS display starting: %s", CONFIG_AIS_BOARD_TITLE);
     log_last_reset();
     map_store_mount(); // the settings are on the card

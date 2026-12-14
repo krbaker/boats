@@ -25,6 +25,7 @@ set(srcs
     "map/map_pack.c"
     "sdr/sdr_probe.c"
     "sdr/r82xx.c"
+    "board/hw_stats.c"
 )
 if(CONFIG_AIS_HAS_DISPLAY)
     list(APPEND srcs
@@ -55,5 +56,10 @@ idf_component_register(
     SRCS ${srcs}
     INCLUDE_DIRS "." "config" "net" "ais" "tide" "geo" "map" "ui" "sdr" "weather" "adsb" "board"
     EMBED_TXTFILES "web/index.html"
-    REQUIRES adsb_parse ais ais_demod vessel_cache weather_parse esp_ringbuf app_update esp_http_server esp_http_client esp-tls json nvs_flash esp_wifi esp_netif esp_timer lwip usb esp_hosted mdns bootloader_support espcoredump esp_partition esp_driver_sdmmc esp_driver_gpio sdmmc fatfs
+    REQUIRES adsb_parse ais ais_demod vessel_cache weather_parse esp_ringbuf app_update esp_http_server esp_http_client esp-tls json nvs_flash esp_wifi esp_netif esp_timer lwip usb esp_hosted mdns bootloader_support espcoredump esp_partition esp_driver_sdmmc esp_driver_gpio esp_driver_tsens sdmmc fatfs
 )
+
+# board/hw_stats.c counts the microSD card's failed sector reads and writes by
+# wrapping IDF's own functions.
+target_link_libraries(${COMPONENT_LIB} INTERFACE
+    "-Wl,--wrap=sdmmc_write_sectors" "-Wl,--wrap=sdmmc_read_sectors")

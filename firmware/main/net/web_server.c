@@ -26,6 +26,7 @@
 #include "mdns_adv.h"
 #include "cp_update.h"
 #include "fw_update.h"
+#include "hw_stats.h"
 #include "log_buf.h"
 #include "log_save.h"
 #include "map_store.h"
@@ -527,6 +528,33 @@ static esp_err_t status_get(httpd_req_t *req)
     cJSON_AddNumberToObject(sj, "time", clock_is_set() ? (double)time(NULL) : 0);
     cJSON_AddNumberToObject(sj, "heap_internal", heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
     cJSON_AddNumberToObject(sj, "heap_psram", heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+    cJSON_AddStringToObject(sj, "reset_reason", hw_stats_reset_reason());
+    float temp_c;
+    if (hw_stats_temp_c(&temp_c)) cJSON_AddNumberToObject(sj, "temp_c", temp_c);
+
+    hw_sd_stats_t sd;
+    hw_stats_sd(&sd);
+    cJSON *cj = cJSON_AddObjectToObject(sj, "sd");
+    cJSON_AddBoolToObject(cj, "present", sd.present);
+    if (sd.present) {
+        cJSON_AddStringToObject(cj, "name", sd.name);
+        cJSON_AddNumberToObject(cj, "size", (double)sd.size_bytes);
+        cJSON_AddNumberToObject(cj, "freq_khz", sd.freq_khz);
+        cJSON_AddNumberToObject(cj, "bus_width", sd.bus_width);
+        if (sd.status_ok) {
+            cJSON_AddNumberToObject(cj, "state", sd.state);
+            cJSON_AddStringToObject(cj, "state_name", sd.state_name);
+            char hex[12];
+            snprintf(hex, sizeof(hex), "0x%08lx", (unsigned long)sd.status);
+            cJSON_AddStringToObject(cj, "status", hex);
+        }
+    }
+    cJSON_AddNumberToObject(cj, "write_errors", sd.write_errors);
+    cJSON_AddNumberToObject(cj, "read_errors", sd.read_errors);
+    if (sd.last_error_us) {
+        cJSON_AddNumberToObject(cj, "last_error_ago_s", (now_us - sd.last_error_us) / 1000000);
+        cJSON_AddStringToObject(cj, "last_error", esp_err_to_name(sd.last_error));
+    }
     return send_json(req, o);
 }
 
