@@ -67,6 +67,34 @@ uint8_t *map_pack_read(map_pack_t *p, int col, int row, size_t *len)
     return buf;
 }
 
+uint8_t *map_pack_read_one(const char *path, int col, int row, size_t *len)
+{
+    *len = 1;
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    uint8_t *buf = NULL;
+    uint8_t h[MAP_PACK_HEADER_SIZE], e[8];
+    if (fread(h, 1, sizeof(h), f) != sizeof(h) || memcmp(h, k_magic, 8) != 0) goto out;
+    int cols = rd16(h + 8), rows = rd16(h + 10);
+    if (col < 0 || row < 0 || col >= cols || row >= rows) goto out;
+    if (fseek(f, MAP_PACK_HEADER_SIZE + ((long)row * cols + col) * 8, SEEK_SET) != 0 || fread(e, 1, 8, f) != 8) goto out;
+    uint32_t offset = rd32(e), length = rd32(e + 4);
+    if (length == 0) {
+        *len = 0;
+        goto out;
+    }
+    buf = malloc(length);
+    if (!buf || fseek(f, offset, SEEK_SET) != 0 || fread(buf, 1, length, f) != length) {
+        free(buf);
+        buf = NULL;
+        goto out;
+    }
+    *len = length;
+out:
+    fclose(f);
+    return buf;
+}
+
 bool map_pack_check(const char *path, int cols, int rows, int tile_px, char *err, size_t errlen)
 {
     map_pack_t p;

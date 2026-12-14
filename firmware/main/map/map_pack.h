@@ -33,5 +33,10 @@ void map_pack_close(map_pack_t *p);
 // *len = 0 for an empty tile, or NULL with *len = 1 on a read error.
 uint8_t *map_pack_read(map_pack_t *p, int col, int row, size_t *len);
 
+// Read one tile straight from a pack file, without loading its whole index:
+// for the web page, which asks for a few tiles at a time. Same results as
+// map_pack_read; also *len = 1 if the file can't be opened or isn't a pack.
+uint8_t *map_pack_read_one(const char *path, int col, int row, size_t *len);
+
 // Check that a pack has the expected grid and that every index entry lies within the file.
 bool map_pack_check(const char *path, int cols, int rows, int tile_px, char *err, size_t errlen);

@@ -80,6 +80,16 @@ static int run(const char *expect, const char *path, size_t chunk)
         uint8_t *t0 = map_pack_read(&pk, 0, 0, &len0), *t1 = map_pack_read(&pk, 2, 1, &len1);
         uint8_t *t2 = map_pack_read(&pk, 3, 0, &bad);
         bool good = !t0 && len0 == 0 && t1 && len1 > 24 && memcmp(t1, "\x89PNG", 4) == 0 && !t2 && bad == 1;
+        // The web page's one-tile reads give the same.
+        size_t o0, o1, obad, onone;
+        uint8_t *u0 = map_pack_read_one(ppath, 0, 0, &o0), *u1 = map_pack_read_one(ppath, 2, 1, &o1);
+        uint8_t *u2 = map_pack_read_one(ppath, 3, 0, &obad), *u3 = map_pack_read_one("/no/such/pack", 0, 0, &onone);
+        good = good && !u0 && o0 == 0 && u1 && o1 == len1 && memcmp(u1, t1, len1) == 0 && !u2 && obad == 1 && !u3 &&
+               onone == 1;
+        free(u0);
+        free(u1);
+        free(u2);
+        free(u3);
         free(t0);
         free(t1);
         free(t2);

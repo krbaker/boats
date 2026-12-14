@@ -26,6 +26,15 @@
   /* Two cards that read as a pair: same height side by side. */
   #tab-network { align-items:stretch; }
   .wide { grid-column:1 / -1; }
+  /* The map on the AIS Data tab. */
+  #map_wrap { position:relative; height:60vh; min-height:320px; border-radius:8px; overflow:hidden; background:var(--bg); }
+  #map_canvas { display:block; width:100%; height:100%; cursor:grab; touch-action:none; }
+  #map_canvas.dragging { cursor:grabbing; }
+  #map_zoom { position:absolute; top:10px; right:10px; display:flex; align-items:center; gap:6px; background:rgba(10,22,34,.85);
+              border-radius:8px; padding:4px 6px; }
+  #map_zoom button { margin:0; width:32px; height:32px; padding:0; font-size:20px; line-height:1; }
+  #map_range { min-width:52px; text-align:center; font-weight:600; }
+  table.list tr.hl td { background:#33475e; }
   section { background:var(--card); border-radius:12px; padding:16px; min-width:0; }
   label { display:block; margin:10px 0 4px; color:var(--muted); font-size:13px; }
   input, select { width:100%; padding:9px 10px; border-radius:8px; border:1px solid #33475e; background:#0f2133; color:var(--fg); font-size:15px; }
@@ -103,6 +112,20 @@
 
   <!-- ===================== AIS Data ===================== -->
   <div class="tab" id="tab-ais">
+    <section class="wide">
+      <h2>Map</h2>
+      <div id="map_wrap">
+        <canvas id="map_canvas"></canvas>
+        <div id="map_zoom">
+          <button id="map_in" class="secondary" onclick="mapZoom(-1)" title="Zoom in" aria-label="Zoom in">+</button>
+          <span id="map_range">–</span>
+          <button id="map_out" class="secondary" onclick="mapZoom(1)" title="Zoom out" aria-label="Zoom out">−</button>
+        </div>
+      </div>
+      <div class="hint">As the display draws it, with its label and filter settings (Display tab). Drag to move
+        around; click a vessel to pick it out in the list below.</div>
+    </section>
+
     <section>
       <h2>Safety messages</h2>
       <div id="safety_list" class="hint">None heard since start-up.</div>
@@ -1158,23 +1181,561 @@ function flagGone(img) {
   img.outerHTML = flagText({ flag, country: img.title });
 }
 
+// ---- Map (AIS Data tab) ----
+// The display's map (ui/ui_map.c), drawn here: the chart's tiles from the card,
+// then weather stations, vessels, marks, beacons and aircraft, then labels.
+// Keep the shapes, colours and rules in step with ui_map.c.
+const MAP = {
+  info: null,           // /api/map/info
+  levels: [],           // {m_per_px, merc_px, origin_x, origin_y, cols, rows} most zoomed-in first
+  zoom: null, cx: 0, cy: 0, panX: 0, panY: 0, panHalf: 0, hullMPerPx: 1,
+  vessels: [], met: [], aircraft: [],
+  tiles: new Map(),     // "z/c/r" -> Image (or null while it's missing)
+  hits: [],             // {x, y, r, mmsi} of what was drawn, for clicks
+  drag: null, w: 0, h: 0, ctx: null, queued: false,
+};
+const MERC_R = 6378137, DEFAULT_RADII = [0.5, 1, 2, 4, 10], DEFAULT_PAN_NM = 10, HULL_TRUE_LEVEL = 2;
+const MIN_SHIP_LEN = 18, MIN_SHIP_WIDTH = 8, HALO_PX = 2, VECTOR_MINUTES = 6, HEADING_MIN_KN = 1;
+const STALE_MOVING_S = 180, STALE_SLOW_S = 420, SLOW_KN = 2, TILE_CACHE = 300;
+const MARK = { green: "#2E9E4F", red: "#D8343A", yellow: "#F2C230", black: "#1A1A1A", magenta: "#C0289A", white: "#ffffff" };
+const SAR_COLOR = "#FF8A1F", ADSB_COLOR = "#6D8BB0", ADSB_EMERG_COLOR = "#E0242B", DARK = "#101010";
+
+function mercator(lat, lon) {
+  return [MERC_R * lon * Math.PI / 180, MERC_R * Math.log(Math.tan(Math.PI / 4 + lat * Math.PI / 360))];
+}
+
+function shipColor(t) {
+  if (t === 30) return "#f06a00";                      // fishing: orange
+  if (t === 36 || t === 37) return "#8a2be2";          // sailing / pleasure: violet
+  if (t >= 60 && t <= 69) return "#1f4fe0";            // passenger: royal blue
+  if (t >= 70 && t <= 79) return "#1f9d3a";            // cargo: green
+  if (t >= 80 && t <= 89) return "#d42020";            // tanker: red
+  if (t === 31 || t === 32 || t === 52) return "#00a6a6"; // tug / towing: teal
+  if (t >= 40 && t <= 59) return "#ffb000";            // HSC, pilot, SAR, law enforcement: amber
+  return "#6e6e6e";                                    // other / unknown: grey
+}
+
+// The chart (or, without one, the display's default zoom levels round the configured position).
+async function loadMapInfo() {
+  const prev = MAP.info;
+  try { MAP.info = await api("/api/map/info"); } catch (e) { return; }
+  // The same chart as before: keep where it was looking (and the tiles it has).
+  const same = prev && prev.chart === MAP.info.chart && prev.created === MAP.info.created;
+  const i = MAP.info, lat0 = i.chart ? i.center_lat : (cfg.center_lat || 0), lon0 = i.chart ? i.center_lon : (cfg.center_lon || 0);
+  const scale = 1 / Math.cos(lat0 * Math.PI / 180);
+  MAP.levels = i.chart ? i.levels : DEFAULT_RADII.map(r => { const m = 2 * r * 1852 / 800; return { m_per_px: m, merc_px: m * scale }; });
+  MAP.hullMPerPx = MAP.levels[Math.min(HULL_TRUE_LEVEL, MAP.levels.length - 1)].m_per_px;
+  [MAP.panX, MAP.panY] = mercator(lat0, lon0);
+  MAP.panHalf = (i.chart ? i.pan_nm : DEFAULT_PAN_NM) * 1852 * scale;
+  if (!same) {
+    [MAP.cx, MAP.cy] = mercator(cfg.center_lat || lat0, cfg.center_lon || lon0);
+    MAP.tiles.clear();
+  }
+  if (MAP.zoom === null) MAP.zoom = cfg.zoom_index || 0;
+  MAP.zoom = Math.min(MAP.zoom, MAP.levels.length - 1);
+  mapView();
+}
+
+// Keep the centre inside the pan area, and show the range.
+function mapView() {
+  const l = MAP.levels[MAP.zoom];
+  if (!l) return;
+  const limX = Math.max(0, MAP.panHalf - MAP.w / 2 * l.merc_px), limY = Math.max(0, MAP.panHalf - MAP.h / 2 * l.merc_px);
+  MAP.cx = Math.min(Math.max(MAP.cx, MAP.panX - limX), MAP.panX + limX);
+  MAP.cy = Math.min(Math.max(MAP.cy, MAP.panY - limY), MAP.panY + limY);
+  const r = Math.min(MAP.w, MAP.h) / 2 * l.m_per_px / 1852;
+  $("map_range").textContent = (r < 1 ? r.toFixed(2).replace(/0$/, "") : r < 10 ? r.toFixed(1).replace(/\.0$/, "") : r.toFixed(0)) + " nm";
+  $("map_in").disabled = MAP.zoom === 0;
+  $("map_out").disabled = MAP.zoom >= MAP.levels.length - 1;
+  mapRedraw();
+}
+
+function mapZoom(d) {
+  MAP.zoom = Math.min(Math.max(MAP.zoom + d, 0), MAP.levels.length - 1);
+  mapView();
+}
+
+function mapRedraw() {
+  if (MAP.queued) return;
+  MAP.queued = true;
+  requestAnimationFrame(() => { MAP.queued = false; mapDraw(); });
+}
+
+// Screen position of a lat/lon in the current view (CSS pixels).
+function mapProject(lat, lon) {
+  const l = MAP.levels[MAP.zoom], [x, y] = mercator(lat, lon);
+  return [MAP.w / 2 + (x - MAP.cx) / l.merc_px, MAP.h / 2 - (y - MAP.cy) / l.merc_px];
+}
+
+function mapTile(z, c, r) {
+  const key = `${z}/${c}/${r}`;
+  if (MAP.tiles.has(key)) {
+    const img = MAP.tiles.get(key);
+    MAP.tiles.delete(key); // most recently used last
+    MAP.tiles.set(key, img);
+    return img && img.complete && img.naturalWidth ? img : null;
+  }
+  const img = new Image();
+  img.onload = mapRedraw;
+  img.onerror = () => MAP.tiles.set(key, null); // no tile there: open sea at the edge of the set
+  img.src = `/api/map/tile?z=${z}&c=${c}&r=${r}&v=${MAP.info.created}`;
+  MAP.tiles.set(key, img);
+  while (MAP.tiles.size > TILE_CACHE) MAP.tiles.delete(MAP.tiles.keys().next().value);
+  return null;
+}
+
+function drawTiles(g) {
+  if (!MAP.info || !MAP.info.chart) return;
+  const l = MAP.levels[MAP.zoom], px = MAP.info.tile_px, tileM = px * l.merc_px;
+  const xMin = MAP.cx - MAP.w / 2 * l.merc_px, yMax = MAP.cy + MAP.h / 2 * l.merc_px;
+  const ox = Math.round((l.origin_x - xMin) / l.merc_px), oy = Math.round((yMax - l.origin_y) / l.merc_px);
+  const c0 = Math.floor((xMin - l.origin_x) / tileM), c1 = Math.floor((xMin + MAP.w * l.merc_px - l.origin_x) / tileM);
+  const r0 = Math.floor((l.origin_y - yMax) / tileM), r1 = Math.floor((l.origin_y - yMax + MAP.h * l.merc_px) / tileM);
+  for (let r = Math.max(r0, 0); r <= Math.min(r1, l.rows - 1); r++) {
+    for (let c = Math.max(c0, 0); c <= Math.min(c1, l.cols - 1); c++) {
+      const img = mapTile(MAP.zoom, c, r);
+      if (img) g.drawImage(img, ox + c * px, oy + r * px, px, px);
+    }
+  }
+}
+
+// ---- Shapes (as ui_map.c's parts: polygons, rectangles and circles, drawn halo, outline, fill) ----
+function pRect(x1, y1, x2, y2, color, overlay) { return { kind: "rect", x1, y1, x2, y2, color, overlay, p: [[x1, y1], [x2, y1], [x2, y2], [x1, y2]] }; }
+function pCircle(cx, cy, r, color, overlay) {
+  const p = [];
+  for (let i = 0; i < 8; i++) { const a = i * Math.PI / 4 + Math.PI / 8; p.push([cx + r * Math.cos(a), cy + r * Math.sin(a)]); }
+  return { kind: "circle", x1: cx - r, y1: cy - r, x2: cx + r, y2: cy + r, color, overlay, p };
+}
+function pPoly(p, color, overlay) { return { kind: "poly", p, color, overlay }; }
+function pCone(yApex, yBase, w, color) { return pPoly([[0, yApex], [w / 2, yBase], [-w / 2, yBase]], color); }
+function pBar(x1, y1, x2, y2, w, color) {
+  const dx = x2 - x1, dy = y2 - y1, l = Math.hypot(dx, dy), nx = -dy / l * w / 2, ny = dx / l * w / 2;
+  return pPoly([[x1 + nx, y1 + ny], [x2 + nx, y2 + ny], [x2 - nx, y2 - ny], [x1 - nx, y1 - ny]], color);
+}
+function pFuselage(y0, y1, w, c) { return pPoly([[0, y0], [w / 2, y0 + w], [w / 2, y1], [-w / 2, y1], [-w / 2, y0 + w]], c); }
+function pWingPair(root, y0, y1, span, sweep, chord, c) {
+  return [pPoly([[root, y0], [span, y0 + sweep], [span, y0 + sweep + chord], [root, y1]], c),
+          pPoly([[-root, y0], [-root, y1], [-span, y0 + sweep + chord], [-span, y0 + sweep]], c)];
+}
+function pPods(x, y0, y1, w, c) {
+  return [pPoly([[x - w / 2, y0], [x + w / 2, y0], [x + w / 2, y1], [x - w / 2, y1]], c),
+          pPoly([[-x - w / 2, y0], [-x + w / 2, y0], [-x + w / 2, y1], [-x - w / 2, y1]], c)];
+}
+
+// Move the parts to (x, y), turning the polygons by deg (rectangles and circles only move).
+function partsPlace(parts, deg, x, y) {
+  const a = deg * Math.PI / 180, s = Math.sin(a), c = Math.cos(a);
+  return parts.map(q => ({ ...q, p: q.p.map(([px, py]) => [x + px * c - py * s, y + px * s + py * c]),
+                           x1: q.x1 + x, x2: q.x2 + x, y1: q.y1 + y, y2: q.y2 + y }));
+}
+
+function polyPath(g, p) { g.beginPath(); p.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.moveTo(x, y)); g.closePath(); }
+
+function drawBox(g, q, grow, color) {
+  g.fillStyle = color;
+  g.beginPath();
+  if (q.kind === "circle") g.arc((q.x1 + q.x2) / 2, (q.y1 + q.y2) / 2, (q.x2 - q.x1) / 2 + grow, 0, 2 * Math.PI);
+  else g.roundRect(q.x1 - grow, q.y1 - grow, q.x2 - q.x1 + 2 * grow, q.y2 - q.y1 + 2 * grow, grow);
+  g.fill();
+}
+
+// Three passes over the whole icon (white halo, dark outline, fill), so it reads as one piece with
+// one rim. Virtual marks are only a dashed outline in their colour.
+function drawParts(g, parts, outlineOnly, opa) {
+  g.lineJoin = g.lineCap = "round";
+  if (outlineOnly) {
+    g.setLineDash([3, 3]);
+    for (let pass = 0; pass < 2; pass++) {
+      for (const q of parts) {
+        if (q.overlay) continue;
+        polyPath(g, q.p);
+        g.globalAlpha = pass ? opa : opa * 0.85;
+        g.strokeStyle = pass ? q.color : MARK.white;
+        g.lineWidth = pass ? 2 : 2 + 2 * HALO_PX;
+        g.stroke();
+      }
+    }
+    g.setLineDash([]);
+    g.globalAlpha = 1;
+    return;
+  }
+  for (let pass = 0; pass < 3; pass++) {
+    for (const q of parts) {
+      if (q.overlay && pass < 2) continue;
+      const color = pass === 0 ? MARK.white : pass === 1 ? DARK : q.color, grow = pass === 0 ? 4 : pass === 1 ? 1 : 0;
+      g.globalAlpha = pass === 0 ? opa * 0.85 : opa;
+      if (q.kind !== "poly") { drawBox(g, q, grow, color); continue; }
+      polyPath(g, q.p);
+      g.fillStyle = color;
+      g.fill();
+      if (grow) { g.strokeStyle = color; g.lineWidth = 2 * grow; g.stroke(); }
+    }
+  }
+  g.globalAlpha = 1;
+}
+
+// An aid to navigation of AIS type t, screen up. Buoys (20-30) look like the beacons of the same kind
+// (9-19). [] for a light (drawn as a star).
+function markParts(t) {
+  const { green: G, red: R, yellow: Y, black: K, magenta: M, white: W } = MARK;
+  const kind = t >= 20 && t <= 30 ? t - 20 + 9 : t;
+  switch (kind) {
+    case 9: return [pRect(-5, -6, 5, 6, K), pRect(-5, 0, 5, 6, Y, true), pCone(-14, -9, 9, K), pCone(-21, -16, 9, K)];
+    case 10: return [pRect(-5, -6, 5, 6, K), pRect(-5, -2, 5, 2, Y, true), pCone(-9, -14, 9, K), pCone(-21, -16, 9, K)];
+    case 11: return [pRect(-5, -6, 5, 6, Y), pRect(-5, 0, 5, 6, K, true), pCone(-9, -14, 9, K), pCone(-16, -21, 9, K)];
+    case 12: return [pRect(-5, -6, 5, 6, Y), pRect(-5, -2, 5, 2, K, true), pCone(-14, -9, 9, K), pCone(-16, -21, 9, K)];
+    case 13: return [pRect(-6, -6, 6, 6, G)];
+    case 14: return [pCone(-8, 6, 14, R)];
+    case 15: return [pRect(-6, -6, 6, 6, G), pRect(-6, -2, 6, 2, R, true)];
+    case 16: { const w1 = 7 * 7 / 14, w2 = 7 * 11 / 14;
+      return [pCone(-8, 6, 14, R), pPoly([[-w1, -1], [w1, -1], [w2, 3], [-w2, 3]], G, true)]; }
+    case 17: return [pRect(-5, -6, 5, 6, K), pRect(-5, -2, 5, 2, R, true), pCircle(0, -11, 3, K), pCircle(0, -18.5, 3, K)];
+    case 18: { const half = [];
+      for (let i = 0; i < 7; i++) { const a = -Math.PI / 2 + i * Math.PI / 6; half.push([7 * Math.cos(a), 7 * Math.sin(a)]); }
+      return [pCircle(0, 0, 7, R), pPoly(half, W, true), pCircle(0, -12, 3, R)]; }
+    case 19: return [pRect(-6, -6, 6, 6, Y), pBar(-4.5, -18, 4.5, -10, 2.5, Y), pBar(4.5, -18, -4.5, -10, 2.5, Y)];
+    case 2: return [pCircle(0, 0, 8, M), pCircle(0, 0, 4.5, W, true)];
+    case 3: return [pRect(-6, -6, 6, 6, K), pRect(-2, -2, 2, 2, W, true)];
+    case 5: case 6: case 7: case 8: return [];
+    default: return [pPoly([[0, -8], [8, 0], [0, 8], [-8, 0]], M), pCircle(0, 0, 2.2, W, true)];
+  }
+}
+
+// An ADS-B aircraft's icon by kind (adsb_kind_t), nose up: {parts, turns, extent}.
+function adsbParts(kind, c) {
+  switch (kind) {
+    case 1: return { turns: true, extent: 14, parts: [pFuselage(-11, 9, 4, c), pPoly([[-13, -5], [13, -5], [13, -1], [-13, -1]], c),
+      pPoly([[-5, 6], [5, 6], [5, 9], [-5, 9]], c), pBar(-5, -11, 5, -11, 2, c)] };
+    case 2: return { turns: true, extent: 15, parts: [pFuselage(-14, 11, 4.5, c), ...pWingPair(2, -3, 2, 12, 6, 2, c),
+      ...pPods(3.8, 3, 8, 2.6, c), ...pWingPair(1, 8.5, 11, 6, 3, 1.5, c)] };
+    case 3: case 4: { const k = kind === 4 ? 1.12 : 1;
+      return { turns: true, extent: 19 * k, parts: [pFuselage(-17 * k, 15 * k, 5 * k, c), ...pWingPair(2.5 * k, -5 * k, 1.5 * k, 17 * k, 9 * k, 2.5 * k, c),
+        ...pPods(7.5 * k, -4 * k, 1 * k, 2.6 * k, c), ...pWingPair(1.5 * k, 10 * k, 13 * k, 7 * k, 4 * k, 2 * k, c)] }; }
+    case 5: return { turns: true, extent: 24, parts: [pFuselage(-21, 18, 6.5, c), ...pWingPair(3.2, -6, 2.5, 22, 12, 3, c),
+      ...pPods(8, -5.5, -0.5, 3, c), ...pPods(15, -1, 4, 3, c), ...pWingPair(2, 12, 16, 9.5, 4.5, 2.5, c)] };
+    case 6: return { turns: true, extent: 17, parts: [pPoly([[0, -12], [11, 8], [-11, 8]], c), pFuselage(-17, 11, 4, c)] };
+    case 7: return { turns: true, extent: 16, parts: [pCircle(0, 0, 5.5, c), pBar(0, 3, 0, 15, 2.5, c), pBar(-3.5, 14, 3.5, 14, 2, c),
+      pBar(-11, -11, 11, 11, 2, c), pBar(11, -11, -11, 11, 2, c)] };
+    case 8: return { turns: true, extent: 19, parts: [pFuselage(-8, 11, 3, c), pBar(-19, -2, 19, -2, 3, c), pBar(-5, 10, 5, 10, 2, c)] };
+    case 9: return { turns: false, extent: 14, parts: [pCircle(0, -4, 9, c), pBar(-6, 2, -2, 8, 1.5, c), pBar(6, 2, 2, 8, 1.5, c), pRect(-3, 8, 3, 12, c)] };
+    case 10: return { turns: false, extent: 13, parts: [pPoly([[-10, -1], [-8, -7], [-3, -10], [3, -10], [8, -7], [10, -1]], c),
+      pBar(-9, -1, -1, 7, 1.5, c), pBar(9, -1, 1, 7, 1.5, c), pCircle(0, 9, 3, c)] };
+    case 11: return { turns: true, extent: 15, parts: [pPoly([[0, -8], [15, 5], [-15, 5]], c), pBar(0, -8, 0, 8, 2, c)] };
+    case 12: return { turns: false, extent: 13, parts: [pBar(-8, -8, 8, 8, 2.5, c), pBar(8, -8, -8, 8, 2.5, c), pRect(-3, -3, 3, 3, c),
+      pCircle(-8, -8, 3.5, c), pCircle(8, -8, 3.5, c), pCircle(8, 8, 3.5, c), pCircle(-8, 8, 3.5, c)] };
+    default: return { turns: true, extent: 14, parts: [pFuselage(-14, 11, 5, c), ...pWingPair(2.5, -4, 2, 13, 5, 2.5, c),
+      ...pWingPair(1.5, 6.5, 9.5, 6, 3, 2, c)] };
+  }
+}
+
+function line(g, a, b, color, w, opa, dash) {
+  g.globalAlpha = opa;
+  g.strokeStyle = color;
+  g.lineWidth = w;
+  g.lineCap = "round";
+  g.setLineDash(dash || []);
+  g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.stroke();
+  g.setLineDash([]);
+  g.globalAlpha = 1;
+}
+
+// A dashed course vector: where it will be in `minutes`, at most maxPx long.
+function drawVector(g, x, y, deg, kn, minutes, maxPx, color, opa) {
+  const l = MAP.levels[MAP.zoom], len = Math.min(kn * 1852 * minutes / 60 / l.m_per_px, maxPx), a = deg * Math.PI / 180;
+  const b = [x + Math.sin(a) * len, y - Math.cos(a) * len];
+  line(g, [x, y], b, MARK.white, 2 + 2 * HALO_PX, opa * 0.85, [8, 6]);
+  line(g, [x, y], b, color, 2, opa, [8, 6]);
+}
+
+function ring(g, x, y, r, color, w, opa) {
+  g.globalAlpha = opa; g.strokeStyle = color; g.lineWidth = w;
+  g.beginPath(); g.arc(x, y, r, 0, 2 * Math.PI); g.stroke(); g.globalAlpha = 1;
+}
+
+const isBeacon = v => [970, 972, 974].includes(Math.floor(v.mmsi / 1e6));
+const isAton = v => v.class === "Aid to navigation";
+const isAircraft = v => v.type === "SAR aircraft" || v.type === "Aircraft"; // as the vessel list sends them
+const vesselStale = v => v.age_s > ((v.sog === undefined || v.sog < SLOW_KN) ? STALE_SLOW_S : STALE_MOVING_S);
+
+function drawVessel(g, v, x, y, opa) {
+  const moving = v.sog !== undefined && v.sog >= HEADING_MIN_KN;
+  if (isBeacon(v)) { // a circle with a cross: red going off, smaller and grey in test
+    const r = v.beacon_active ? 13 : 9, c = v.beacon_active ? MARK.red : "#9AA5B1", k = r * 0.7071;
+    [[MARK.white, 9, opa * 0.85], [DARK, 5, opa], [c, 3, opa]].forEach(([col, w, o]) => {
+      ring(g, x, y, r, col, w, o);
+      line(g, [x - k, y - k], [x + k, y + k], col, w, o);
+      line(g, [x - k, y + k], [x + k, y - k], col, w, o);
+    });
+    return r + 4;
+  }
+  if (isAton(v)) {
+    const parts = markParts(v.aton_type ?? 0);
+    if (parts.length) drawParts(g, partsPlace(parts, 0, x, y), v.virtual, opa);
+    else for (let pass = 0; pass < 2; pass++) { // a light: a magenta star
+      for (let i = 0; i < 8; i++) {
+        const a = i * Math.PI / 4, l = i & 1 ? 6.5 : 9.5, e = [x + l * Math.cos(a), y + l * Math.sin(a)];
+        if (!pass) line(g, [x, y], e, MARK.white, 2 + 2 * HALO_PX, opa * 0.85);
+        else line(g, [x, y], e, MARK.magenta, 2, opa, v.virtual ? [3, 2] : null);
+      }
+    }
+    if (v.off_position) { ring(g, x, y - 4, 14.5, MARK.red, 3, opa); return 16; }
+    return 10;
+  }
+  if (isAircraft(v)) { // an AIS SAR aircraft: an orange aeroplane along its course
+    if (v.cog !== undefined && moving) drawVector(g, x, y, v.cog, v.sog, VECTOR_MINUTES, 160, SAR_COLOR, opa);
+    const parts = [pPoly([[0, -14], [2.5, -10], [2.5, 10], [-2.5, 10], [-2.5, -10]], SAR_COLOR),
+                   pPoly([[-2, -4], [2, -4], [13, 1], [13, 3.5], [-13, 3.5], [-13, 1]], SAR_COLOR),
+                   pPoly([[-1.5, 6], [1.5, 6], [6, 10], [6, 12], [-6, 12], [-6, 10]], SAR_COLOR)];
+    drawParts(g, partsPlace(parts, v.cog ?? 0, x, y), false, opa);
+    return 14;
+  }
+  const color = shipColor(v.ship_type);
+  const hasDir = v.heading !== undefined || (v.cog !== undefined && moving);
+  const dir = v.heading !== undefined ? v.heading : v.cog;
+  // Size from the reported dimensions, with a floor; true to scale only at the 0.5 nm zoom and closer.
+  const hull = Math.min(MAP.levels[MAP.zoom].m_per_px, MAP.hullMPerPx);
+  let len = MIN_SHIP_LEN, wid = MIN_SHIP_WIDTH, offX = 0, offY = 0;
+  if (v.dim) {
+    const [a, b, c, d] = v.dim, lm = a + b, wm = c + d ? c + d : lm * 0.3, scaled = lm / hull;
+    len = Math.max(scaled, MIN_SHIP_LEN);
+    wid = Math.min(Math.max(wm / hull, MIN_SHIP_WIDTH), len * 0.6);
+    if (scaled > MIN_SHIP_LEN) { offY = -(a - b) / 2 / hull; offX = (d - c) / 2 / hull; }
+  }
+  if (v.cog !== undefined && moving) drawVector(g, x, y, v.cog, v.sog, VECTOR_MINUTES, 160, color, opa);
+  if (hasDir) {
+    const hl = len / 2, hw = wid / 2, sh = -hl + Math.min(wid * 1.2, len * 0.4);
+    const pts = partsPlace([pPoly([[offX, offY - hl], [offX + hw, offY + sh], [offX + hw, offY + hl], [offX - hw, offY + hl], [offX - hw, offY + sh]])], dir, x, y)[0].p;
+    g.lineJoin = "round";
+    polyPath(g, pts);
+    g.globalAlpha = opa * 0.85; g.strokeStyle = MARK.white; g.lineWidth = 2 + 2 * HALO_PX; g.stroke();
+    g.globalAlpha = opa; g.fillStyle = color; g.fill();
+    g.strokeStyle = DARK; g.lineWidth = 2; g.stroke();
+    g.globalAlpha = 1;
+    return Math.hypot(hl + Math.abs(offY), hw + Math.abs(offX));
+  }
+  const d = Math.max(wid, 14); // no heading known (stationary): a dot
+  g.globalAlpha = opa * 0.85; g.fillStyle = MARK.white;
+  g.beginPath(); g.arc(x, y, d / 2 + HALO_PX, 0, 2 * Math.PI); g.fill();
+  g.globalAlpha = opa; g.fillStyle = color;
+  g.beginPath(); g.arc(x, y, d / 2 - 1, 0, 2 * Math.PI); g.fill();
+  g.strokeStyle = DARK; g.lineWidth = 2; g.stroke();
+  g.globalAlpha = 1;
+  return d / 2 + HALO_PX;
+}
+
+function drawAdsb(g, a, x, y, opa) {
+  const color = a.emergency ? ADSB_EMERG_COLOR : ADSB_COLOR;
+  if (a.track !== undefined && a.gs_kn >= HEADING_MIN_KN) drawVector(g, x, y, a.track, a.gs_kn, 1, 60, color, opa);
+  const s = adsbParts(a.kind, color);
+  drawParts(g, partsPlace(s.parts, s.turns && a.track !== undefined ? a.track : 0, x, y), false, opa);
+  return s.extent;
+}
+
+// A weather station: a wind barb (speed to the nearest 5 kn, feathers on the right in the north) and an open circle.
+function drawMet(g, m, x, y) {
+  const opa = m.stale ? 0.5 : 1, R = 6;
+  if (m.wind_kn !== undefined) {
+    const kn = Math.round(m.wind_kn / 5) * 5, d = m.wind_dir * Math.PI / 180, side = m.lat < 0 ? -1 : 1;
+    const u = [Math.sin(d), -Math.cos(d)], r = [Math.cos(d) * side, Math.sin(d) * side];
+    for (let pass = 0; pass < 2; pass++) {
+      const col = pass ? MARK.white : DARK, w = pass ? 2 : 5;
+      if (kn === 0) { ring(g, x, y, pass ? 11 : 11.5, col, w, opa); continue; } // calm: a ring round the station
+      const len = R + 36, P = t => [x + u[0] * t, y + u[1] * t];
+      const F = (at, l) => [x + u[0] * at + (r[0] * 0.94 + u[0] * 0.34) * l, y + u[1] * at + (r[1] * 0.94 + u[1] * 0.34) * l];
+      line(g, P(R), P(len), col, w, opa);
+      let at = len, left = kn;
+      while (left >= 50) { // pennants
+        const p0 = P(at), p1 = P(at - 8), tip = F(at, 15);
+        if (pass) { g.globalAlpha = opa; g.fillStyle = MARK.white; polyPath(g, [p0, tip, p1]); g.fill(); g.globalAlpha = 1; }
+        line(g, p0, tip, col, w, opa); line(g, tip, p1, col, w, opa);
+        at -= 8 + 3; left -= 50;
+      }
+      for (; left >= 10; left -= 10, at -= 6) line(g, P(at), F(at, 15), col, w, opa);
+      if (left >= 5) { if (at > len - 1) at -= 6; line(g, P(at), F(at, 7.5), col, w, opa); }
+    }
+  }
+  g.globalAlpha = opa;
+  g.beginPath(); g.arc(x, y, R, 0, 2 * Math.PI);
+  g.fillStyle = "#0d1b2a"; g.fill();
+  g.strokeStyle = DARK; g.lineWidth = 4; g.stroke();
+  g.strokeStyle = MARK.white; g.lineWidth = 2; g.stroke();
+  g.globalAlpha = 1;
+}
+
+function vesselLabel(v) {
+  const f = cfg.filter || {};
+  if (isBeacon(v)) { const p = Math.floor(v.mmsi / 1e6); return (p === 970 ? "SART" : p === 972 ? "MOB" : "EPIRB") + (v.beacon_active ? "" : " (test)"); }
+  if (isAton(v)) return f.label_name ? v.name || "" : "";
+  if (isAircraft(v)) {
+    const name = f.label_name ? (v.name || `${v.type === "SAR aircraft" ? "SAR" : "Aircraft"} ${v.mmsi}`) : "";
+    const l2 = [v.alt_m !== undefined ? `${Math.round(v.alt_m * 3.28084)} ft` : "", f.label_speed && v.sog !== undefined ? `${Math.round(v.sog)} kn` : ""].filter(Boolean).join(", ");
+    return [name, l2].filter(Boolean).join("\n");
+  }
+  const name = f.label_name ? (v.name || String(v.mmsi)) : "";
+  return [name, f.label_speed && v.sog !== undefined ? `${v.sog.toFixed(1)} kn` : ""].filter(Boolean).join("\n");
+}
+
+function adsbLabel(a) {
+  const f = cfg.filter || {};
+  let name = "";
+  if (f.label_name || a.emergency) name = (a.flight || a.reg || a.hex) + (a.emergency && a.squawk !== undefined ? " " + String(a.squawk).padStart(4, "0") : "");
+  const l2 = [a.ground ? "GND" : a.alt_ft !== undefined ? `${a.alt_ft} ft` : "", f.label_speed && a.gs_kn >= HEADING_MIN_KN ? `${Math.round(a.gs_kn)} kn` : ""].filter(Boolean).join(", ");
+  return [name, l2].filter(Boolean).join("\n");
+}
+
+function passesFilter(v) {
+  const f = cfg.filter || {};
+  if (isAton(v) || isAircraft(v) || isBeacon(v)) return true; // the filters are for vessels
+  if (f.min_len_ft) {
+    if (v.dim && v.dim[0] + v.dim[1] > 0) { if ((v.dim[0] + v.dim[1]) * 3.28084 < f.min_len_ft) return false; }
+    else if (!f.include_unknown) return false;
+  }
+  if (f.min_speed_kn) {
+    if (v.sog !== undefined) { if (v.sog < f.min_speed_kn) return false; }
+    else if (!f.include_unknown) return false;
+  }
+  return true;
+}
+
+function mapDraw() {
+  const g = MAP.ctx;
+  if (!g || !MAP.levels.length || !MAP.w) return;
+  const dpr = window.devicePixelRatio || 1, f = cfg.filter || {};
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.fillStyle = "#0d1b2a";
+  g.fillRect(0, 0, MAP.w, MAP.h);
+  drawTiles(g);
+  const on = (x, y) => x > -40 && y > -40 && x < MAP.w + 40 && y < MAP.h + 40;
+
+  // Bottom layer first: the weather stations, then the targets (marks lowest, then stale, at rest,
+  // under way, AIS aircraft, ADS-B, beacons and emergencies on top).
+  for (const m of MAP.met) { const [x, y] = mapProject(m.lat, m.lon); if (on(x, y)) drawMet(g, m, x, y); }
+  const placed = [];
+  for (const v of MAP.vessels) {
+    if (v.lat === undefined) continue;
+    const pass = passesFilter(v);
+    if (!pass && f.mode === "vessel") continue;
+    const stale = vesselStale(v);
+    let prio = isAton(v) ? -200000 : isBeacon(v) ? 1e6 :
+      f.order === "speed" ? (v.sog ?? -1) : (v.dim && v.dim[0] + v.dim[1] ? v.dim[0] + v.dim[1] : -1);
+    if (stale && !isBeacon(v) && v.class !== "AtoN") prio -= 100000;
+    const layer = isBeacon(v) ? 4e6 + prio : isAton(v) ? -1e6 + prio : isAircraft(v) ? 3e6 + prio :
+      (stale ? 0 : v.sog >= HEADING_MIN_KN ? 2 : 1) * 1e6 + prio;
+    placed.push({ v, prio, layer, labelled: pass, opa: stale ? 0.5 : 1 });
+  }
+  for (const a of MAP.aircraft) {
+    const prio = a.emergency ? 1e6 : -100000 - (a.alt_ft ?? 0) / 1000 - (a.stale ? 1000 : 0);
+    placed.push({ a, prio, layer: (a.emergency ? 4e6 : 3e6) + prio, labelled: true, opa: a.stale ? 0.5 : 1 });
+  }
+  placed.sort((p, q) => p.layer - q.layer);
+  MAP.hits = [];
+  for (const p of placed) {
+    const t = p.v || p.a, [x, y] = mapProject(t.lat, t.lon);
+    if (!on(x, y)) continue;
+    p.x = x; p.y = y;
+    p.extent = p.v ? drawVessel(g, p.v, x, y, p.opa) : drawAdsb(g, p.a, x, y, p.opa);
+    if (p.v) MAP.hits.push({ x, y, r: Math.max(p.extent, 12), mmsi: p.v.mmsi });
+  }
+
+  // Labels, most important first, each only where it doesn't overlap one already placed.
+  g.font = "14px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
+  g.textAlign = "center";
+  g.textBaseline = "top";
+  const boxes = [];
+  for (const p of placed.filter(p => p.x !== undefined && p.labelled).sort((p, q) => q.prio - p.prio)) {
+    const text = p.v ? vesselLabel(p.v) : adsbLabel(p.a);
+    if (!text) continue;
+    const lines = text.split("\n"), w = Math.max(...lines.map(l => g.measureText(l).width)) + 8, h = lines.length * 17 + 3;
+    const box = { x1: p.x - w / 2, y1: p.y + p.extent + 4, x2: p.x + w / 2, y2: p.y + p.extent + 4 + h };
+    if (boxes.some(o => !(box.x2 < o.x1 || box.x1 > o.x2 || box.y2 < o.y1 || box.y1 > o.y2))) continue;
+    boxes.push(box);
+    g.globalAlpha = p.opa * 0.55; g.fillStyle = "#000";
+    g.beginPath(); g.roundRect(box.x1, box.y1, w, h, 4); g.fill();
+    g.globalAlpha = p.opa; g.fillStyle = "#fff";
+    lines.forEach((l, i) => g.fillText(l, p.x, box.y1 + 2 + i * 17));
+    g.globalAlpha = 1;
+  }
+}
+
+// Clicking a vessel picks out its row in the Vessels list.
+function mapClick(x, y) {
+  let best = null, bestD = Infinity;
+  for (const h of MAP.hits) {
+    const d = Math.hypot(h.x - x, h.y - y);
+    if (d <= h.r && d < bestD) { best = h; bestD = d; }
+  }
+  if (!best) return;
+  highlightMmsi = best.mmsi;
+  const row = document.querySelector(`#vessel_table tr[data-mmsi="${best.mmsi}"]`);
+  document.querySelectorAll("#vessel_table tr.hl").forEach(r => r.classList.remove("hl"));
+  if (row) { row.classList.add("hl"); row.scrollIntoView({ block: "nearest", behavior: "smooth" }); }
+}
+
+function mapInit() {
+  const cv = $("map_canvas");
+  MAP.ctx = cv.getContext("2d");
+  new ResizeObserver(() => {
+    const dpr = window.devicePixelRatio || 1;
+    MAP.w = cv.clientWidth; MAP.h = cv.clientHeight;
+    cv.width = Math.round(MAP.w * dpr); cv.height = Math.round(MAP.h * dpr);
+    mapView();
+  }).observe(cv);
+  cv.addEventListener("pointerdown", e => {
+    MAP.drag = { x: e.offsetX, y: e.offsetY, cx: MAP.cx, cy: MAP.cy, moved: false };
+    cv.setPointerCapture(e.pointerId);
+  });
+  cv.addEventListener("pointermove", e => {
+    const d = MAP.drag;
+    if (!d || !MAP.levels.length) return;
+    const dx = e.offsetX - d.x, dy = e.offsetY - d.y;
+    if (!d.moved && Math.hypot(dx, dy) < 5) return;
+    d.moved = true;
+    cv.classList.add("dragging");
+    const m = MAP.levels[MAP.zoom].merc_px;
+    MAP.cx = d.cx - dx * m;
+    MAP.cy = d.cy + dy * m; // screen y runs down, Mercator y up
+    mapView();
+  });
+  const end = e => {
+    if (MAP.drag && !MAP.drag.moved && e.type === "pointerup") mapClick(e.offsetX, e.offsetY);
+    MAP.drag = null;
+    cv.classList.remove("dragging");
+  };
+  cv.addEventListener("pointerup", end);
+  cv.addEventListener("pointercancel", end);
+}
+
+// The targets: refreshed with the Vessels list while the AIS Data tab is open.
+async function loadMapTargets() {
+  const [met, ac] = await Promise.all([api("/api/met").catch(() => MAP.met), api("/api/aircraft").catch(() => MAP.aircraft)]);
+  MAP.met = met; MAP.aircraft = ac;
+  mapRedraw();
+}
+
+let highlightMmsi = null; // the vessel last clicked on the map
+
 async function loadVessels() {
   if (currentTab !== "ais" || document.hidden) return;
+  loadMapTargets();
   try {
-    const list = (await api("/api/vessels")).filter(v => v.age_s < 600);
+    const all = await api("/api/vessels");
+    MAP.vessels = all;
+    mapRedraw();
+    const list = all.filter(v => v.age_s < 600);
     list.forEach(v => v.nm = nmFrom(v.lat, v.lon));
     list.sort((a, b) => a.nm - b.nm);
     let html = "<tr><th></th><th>Name / MMSI</th><th>Type</th><th>Distance</th><th>Speed</th><th>Heard</th><th>Via</th></tr>";
     for (const v of list) {
       const via = [v.msgs_sdr ? "SDR" : "", v.msgs_network ? "net" : ""].filter(Boolean).join(" + ");
-      html += `<tr><td>${flagCell(v)}</td><td>${esc(v.name || v.mmsi)}</td><td>${esc(v.type || v.class || "")}</td>` +
+      html += `<tr data-mmsi="${v.mmsi}"${v.mmsi === highlightMmsi ? ' class="hl"' : ""}><td>${flagCell(v)}</td><td>${esc(v.name || v.mmsi)}</td><td>${esc(v.type || v.class || "")}</td>` +
         `<td>${isFinite(v.nm) ? v.nm.toFixed(2) + " nm" : "—"}</td><td>${v.sog !== undefined ? v.sog.toFixed(1) + " kn" : "—"}</td>` +
         `<td>${ago(v.age_s)}</td><td>${via}</td></tr>`;
     }
     $("vessel_table").innerHTML = list.length ? html : "<tr><td>None heard yet.</td></tr>";
   } catch (e) { /* the next poll tries again */ }
 }
-setInterval(loadVessels, 10000);
+setInterval(loadVessels, 5000);
+mapInit();
 
 async function pollStatus() {
   try {
@@ -1267,7 +1828,7 @@ function showTab(name) {
   document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("active", b.dataset.tab === name));
   document.querySelectorAll(".tab").forEach(t => t.hidden = t.id !== "tab-" + name);
   if (location.hash !== "#" + name) history.replaceState(null, "", "#" + name);
-  if (name === "ais") loadVessels();
+  if (name === "ais") { if (cfg.center_lat !== undefined) loadMapInfo(); loadVessels(); }
   if (name === "debug") { loadMemory(); loadLogs(); loadLiveLog(); }
 }
 document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => showTab(b.dataset.tab));
@@ -1278,7 +1839,7 @@ fillTz();
 fillGains();
 buildFwdRows();
 document.querySelectorAll(".srv_host").forEach(e => e.textContent = location.hostname);
-loadConfig().then(loadVessels).catch(e => { $("page_msg").hidden = false; setMsg("page_msg", "Could not load settings: " + e.message, "bad"); });
+loadConfig().then(() => { loadMapInfo(); loadVessels(); }).catch(e => { $("page_msg").hidden = false; setMsg("page_msg", "Could not load settings: " + e.message, "bad"); });
 pollStatus();
 setInterval(pollStatus, 3000);
 

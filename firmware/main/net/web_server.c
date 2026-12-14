@@ -29,7 +29,9 @@
 #include "hw_stats.h"
 #include "log_buf.h"
 #include "log_save.h"
+#include "map_pack.h"
 #include "map_store.h"
+#include "met_db.h"
 #include "nmea_client.h"
 #include "rx_stats.h"
 #include "sdr_probe.h"
@@ -587,6 +589,19 @@ static esp_err_t vessels_get(httpd_req_t *req)
     if (!list) return send_error(req, "500 Internal Server Error", "out of memory");
     int n = vessel_db_snapshot(list, VESSEL_MAX);
     int64_t now = esp_timer_get_time();
+    // Beacons that sent a distress message in the last 10 minutes are going off
+    // (as the display's map decides).
+    uint32_t distress[SAFETY_MSG_MAX];
+    int ndistress = 0;
+    safety_msg_t *msgs = heap_caps_malloc(SAFETY_MSG_MAX * sizeof(*msgs), MALLOC_CAP_SPIRAM);
+    if (msgs) {
+        int nm = vessel_db_safety_msgs(msgs, SAFETY_MSG_MAX);
+        for (int i = 0; i < nm; i++) {
+            if (msgs[i].kind == AIS_SAFETY_DISTRESS && now - msgs[i].last_us < 600 * 1000000LL)
+                distress[ndistress++] = msgs[i].mmsi;
+        }
+        free(msgs);
+    }
     cJSON *arr = cJSON_CreateArray();
     for (int i = 0; i < n; i++) {
         vessel_t *v = &list[i];
@@ -616,6 +631,23 @@ static esp_err_t vessels_get(httpd_req_t *req)
                                                : vessel_is_aircraft(v) ? "Aircraft" : ais_ship_type_str(v->ship_type));
         }
         if (v->fields & AIS_F_ALT) cJSON_AddNumberToObject(o, "alt_m", v->alt_m);
+        // For the web page's map: what the display's map draws from.
+        if (v->cls == AIS_CLASS_ATON) cJSON_AddNumberToObject(o, "aton_type", v->aton_type);
+        else cJSON_AddNumberToObject(o, "ship_type", v->ship_type);
+        if (v->fields & AIS_F_DIM) {
+            cJSON *d = cJSON_AddArrayToObject(o, "dim"); // metres from the antenna to bow, stern, port, starboard
+            cJSON_AddItemToArray(d, cJSON_CreateNumber(v->dim_a));
+            cJSON_AddItemToArray(d, cJSON_CreateNumber(v->dim_b));
+            cJSON_AddItemToArray(d, cJSON_CreateNumber(v->dim_c));
+            cJSON_AddItemToArray(d, cJSON_CreateNumber(v->dim_d));
+        }
+        if (v->fields & AIS_F_NAVSTAT) cJSON_AddNumberToObject(o, "nav_status", v->nav_status);
+        uint32_t p = v->mmsi / 1000000;
+        if (p == 970 || p == 972 || p == 974) {
+            bool active = (v->fields & AIS_F_NAVSTAT) && v->nav_status == 14;
+            for (int k = 0; k < ndistress && !active; k++) active = distress[k] == v->mmsi;
+            cJSON_AddBoolToObject(o, "beacon_active", active);
+        }
         cJSON_AddNumberToObject(o, "age_s", (now - v->last_heard_us) / 1000000);
         cJSON_AddNumberToObject(o, "msgs_network", v->msgs[RX_NET]);
         cJSON_AddNumberToObject(o, "msgs_sdr", v->msgs[RX_SDR]);
@@ -981,6 +1013,136 @@ static esp_err_t logs_file_get(httpd_req_t *req)
 // A country flag from the card, for the page's vessel list: /api/flag?c=lr
 // (the "flag" in /api/vessels). The page adds &v=<flags_version> so an upload
 // gets new images rather than the browser's cached ones.
+// ---- The web page's map ----
+
+// The chart set's layout (as the map builder made it), or {"chart": false}.
+static esp_err_t map_info_get(httpd_req_t *req)
+{
+    map_manifest_t *m = malloc(sizeof(*m));
+    if (!m) return send_error(req, "500 Internal Server Error", "out of memory");
+    cJSON *o = cJSON_CreateObject();
+    bool chart = map_store_card_ok() && map_store_get_manifest(m);
+    cJSON_AddBoolToObject(o, "chart", chart);
+    if (chart) {
+        cJSON_AddNumberToObject(o, "created", m->created);
+        cJSON_AddNumberToObject(o, "center_lat", m->center_lat);
+        cJSON_AddNumberToObject(o, "center_lon", m->center_lon);
+        cJSON_AddNumberToObject(o, "pan_nm", m->pan_nm);
+        cJSON_AddNumberToObject(o, "tile_px", MAP_TILE_PX);
+        cJSON *levels = cJSON_AddArrayToObject(o, "levels"); // most zoomed-in first
+        for (int i = 0; i < m->nlevels; i++) {
+            const map_level_t *l = &m->levels[i];
+            cJSON *lj = cJSON_CreateObject();
+            cJSON_AddNumberToObject(lj, "radius_nm", l->radius_nm);
+            cJSON_AddNumberToObject(lj, "m_per_px", l->m_per_px);
+            cJSON_AddNumberToObject(lj, "merc_px", l->merc_px);
+            cJSON_AddNumberToObject(lj, "origin_x", l->origin_x);
+            cJSON_AddNumberToObject(lj, "origin_y", l->origin_y);
+            cJSON_AddNumberToObject(lj, "cols", l->cols);
+            cJSON_AddNumberToObject(lj, "rows", l->rows);
+            cJSON_AddItemToArray(levels, lj);
+        }
+    }
+    free(m);
+    return send_json(req, o);
+}
+
+// One chart tile: /api/map/tile?z=<level>&c=<col>&r=<row>&v=<created>. The
+// page puts the chart's build time in v, so a tile can be cached for good.
+static esp_err_t map_tile_get(httpd_req_t *req)
+{
+    char q[64], v[12];
+    int z, c, r;
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) != ESP_OK ||
+        httpd_query_key_value(q, "z", v, sizeof(v)) != ESP_OK || sscanf(v, "%d", &z) != 1 ||
+        httpd_query_key_value(q, "c", v, sizeof(v)) != ESP_OK || sscanf(v, "%d", &c) != 1 ||
+        httpd_query_key_value(q, "r", v, sizeof(v)) != ESP_OK || sscanf(v, "%d", &r) != 1) {
+        return send_error(req, "400 Bad Request", "z, c and r");
+    }
+    map_manifest_t *m = malloc(sizeof(*m));
+    if (!m) return send_error(req, "500 Internal Server Error", "out of memory");
+    if (!map_store_card_ok() || !map_store_get_manifest(m) || z < 0 || z >= m->nlevels) {
+        free(m);
+        return send_error(req, "404 Not Found", "no such tile");
+    }
+    char path[64];
+    snprintf(path, sizeof(path), MAP_DIR "/%s", m->levels[z].file);
+    free(m);
+    size_t len;
+    uint8_t *png = map_pack_read_one(path, c, r, &len);
+    if (!png) {
+        // No tile there (open sea at the edge of the set): the page leaves it blank.
+        if (len == 0) httpd_resp_set_hdr(req, "Cache-Control", "max-age=31536000, immutable");
+        return send_error(req, "404 Not Found", len == 0 ? "no tile there" : "could not read the tile");
+    }
+    httpd_resp_set_type(req, "image/png");
+    httpd_resp_set_hdr(req, "Cache-Control", "max-age=31536000, immutable");
+    esp_err_t err = httpd_resp_send(req, (const char *)png, len);
+    free(png);
+    return err;
+}
+
+// Weather stations heard over AIS that report their position.
+static esp_err_t met_get(httpd_req_t *req)
+{
+    met_station_t *st = heap_caps_malloc(MET_MAX * sizeof(*st), MALLOC_CAP_SPIRAM);
+    if (!st) return send_error(req, "500 Internal Server Error", "out of memory");
+    int n = met_db_snapshot(st, MET_MAX);
+    int64_t now = esp_timer_get_time();
+    cJSON *arr = cJSON_CreateArray();
+    for (int i = 0; i < n; i++) {
+        const ais_met_t *m = &st[i].m;
+        if (!(m->fields & AIS_MET_POS)) continue;
+        cJSON *o = cJSON_CreateObject();
+        cJSON_AddNumberToObject(o, "mmsi", st[i].mmsi);
+        cJSON_AddNumberToObject(o, "lat", m->lat);
+        cJSON_AddNumberToObject(o, "lon", m->lon);
+        if (m->fields & AIS_MET_WIND) {
+            cJSON_AddNumberToObject(o, "wind_kn", m->wind_kn);
+            cJSON_AddNumberToObject(o, "wind_dir", m->wind_dir);
+        }
+        cJSON_AddNumberToObject(o, "age_s", (now - st[i].last_us) / 1000000);
+        cJSON_AddBoolToObject(o, "stale", now - st[i].last_us > (int64_t)MET_STALE_S * 1000000);
+        cJSON_AddItemToArray(arr, o);
+    }
+    free(st);
+    return send_json(req, arr);
+}
+
+// ADS-B aircraft within range (from dump1090).
+static esp_err_t aircraft_get(httpd_req_t *req)
+{
+    adsb_target_t *t = heap_caps_malloc(ADSB_MAX * sizeof(*t), MALLOC_CAP_SPIRAM);
+    if (!t) return send_error(req, "500 Internal Server Error", "out of memory");
+    int n = adsb_snapshot(t, ADSB_MAX);
+    int64_t now = esp_timer_get_time();
+    cJSON *arr = cJSON_CreateArray();
+    for (int i = 0; i < n; i++) {
+        const adsb_aircraft_t *a = &t[i].a;
+        if (!(a->fields & ADSB_F_POS)) continue;
+        cJSON *o = cJSON_CreateObject();
+        char hex[8];
+        snprintf(hex, sizeof(hex), "%06lX", (unsigned long)a->addr);
+        cJSON_AddNumberToObject(o, "id", t[i].id);
+        cJSON_AddStringToObject(o, "hex", hex);
+        cJSON_AddStringToObject(o, "flight", a->flight);
+        cJSON_AddStringToObject(o, "reg", a->reg);
+        cJSON_AddNumberToObject(o, "kind", adsb_kind(a)); // adsb_kind_t: picks the icon
+        cJSON_AddBoolToObject(o, "emergency", adsb_is_emergency(a));
+        if (a->fields & ADSB_F_SQUAWK) cJSON_AddNumberToObject(o, "squawk", a->squawk);
+        cJSON_AddNumberToObject(o, "lat", a->lat);
+        cJSON_AddNumberToObject(o, "lon", a->lon);
+        if (a->fields & ADSB_F_GROUND) cJSON_AddBoolToObject(o, "ground", true);
+        else if (a->fields & ADSB_F_ALT) cJSON_AddNumberToObject(o, "alt_ft", a->alt_ft);
+        if (a->fields & ADSB_F_GS) cJSON_AddNumberToObject(o, "gs_kn", a->gs_kn);
+        if (a->fields & ADSB_F_TRACK) cJSON_AddNumberToObject(o, "track", a->track_deg);
+        cJSON_AddBoolToObject(o, "stale", now - t[i].pos_us > (int64_t)ADSB_STALE_S * 1000000);
+        cJSON_AddItemToArray(arr, o);
+    }
+    free(t);
+    return send_json(req, arr);
+}
+
 static esp_err_t flag_get(httpd_req_t *req)
 {
     char q[32], c[4];
@@ -1096,7 +1258,7 @@ void web_server_start(void)
 {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.stack_size = 8192;
-    cfg.max_uri_handlers = 24;
+    cfg.max_uri_handlers = 32;
     cfg.lru_purge_enable = true;
     cfg.recv_wait_timeout = 30;
     cfg.send_wait_timeout = 30;
@@ -1118,6 +1280,10 @@ void web_server_start(void)
         {.uri = "/api/map", .method = HTTP_POST, .handler = map_post},
         {.uri = "/api/flags", .method = HTTP_POST, .handler = flags_post},
         {.uri = "/api/flag", .method = HTTP_GET, .handler = flag_get},
+        {.uri = "/api/map/info", .method = HTTP_GET, .handler = map_info_get},
+        {.uri = "/api/map/tile", .method = HTTP_GET, .handler = map_tile_get},
+        {.uri = "/api/met", .method = HTTP_GET, .handler = met_get},
+        {.uri = "/api/aircraft", .method = HTTP_GET, .handler = aircraft_get},
         {.uri = "/api/coprocessor", .method = HTTP_POST, .handler = coprocessor_post},
         {.uri = "/api/firmware", .method = HTTP_POST, .handler = firmware_post},
         {.uri = "/api/restart", .method = HTTP_POST, .handler = restart_post},
