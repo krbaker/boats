@@ -14,6 +14,6 @@ dependencies:
   espressif/esp_wifi_remote: "*"
   # Exactly this version: it has to match the Wi-Fi chip's firmware, which
   # coprocessor/main/idf_component.yml pins to the same version.
-  espressif/esp_hosted: "==3.0.9"
+  espressif/esp_hosted: "==3.1.0"
   joltwallet/littlefs: "^1.22"
   espressif/mdns: "^1.8"
