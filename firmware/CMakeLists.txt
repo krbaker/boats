@@ -37,3 +37,9 @@ if(NOT "${CONFIG_AIS_BOARD_NAME}" STREQUAL "${AIS_BOARD}")
     message(FATAL_ERROR "This build directory's sdkconfig is for the ${CONFIG_AIS_BOARD_NAME} board, not "
                         "${AIS_BOARD}. Use ./build.sh ${AIS_BOARD}, which keeps a build directory per board.")
 endif()
+
+# MicroLink (Tailscale, net/tailscale.c) copies a hostname's first few characters
+# with strncpy on purpose; IDF makes that warning an error. Only for MicroLink,
+# since its sources are the component manager's and edits there are lost.
+idf_component_get_property(ais_microlink_lib camm2325__microlink COMPONENT_LIB)
+target_compile_options(${ais_microlink_lib} PRIVATE -Wno-error=stringop-truncation)
