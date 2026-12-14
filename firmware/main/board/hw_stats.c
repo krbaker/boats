@@ -37,10 +37,14 @@ static const char *where(const void *p)
     return esp_ptr_external_ram(p) ? "PSRAM" : esp_ptr_internal(p) ? "internal" : "other";
 }
 
-// TEST: write one sector at a time. On the headless board the first
-// multi-sector write (CMD25) left the card stuck receiving data, while
-// single-sector writes (CMD24) before it all worked. Slower, but if uploads
-// then work, multi-block writes are the trigger.
+// Workaround: write one sector at a time. Multi-sector writes (CMD25) left
+// the card stuck receiving data (R1 state 6, then every command illegal until
+// power-off), on every card tried; single-sector writes (CMD24) never did.
+// Likely cause, unproven: IDF 5.5.6 ends a multi-block write when its data is
+// out and frees the SDMMC host, without waiting for the hardware's automatic
+// stop (CMD12). ESP-Hosted's traffic to the Wi-Fi chip on slot 1 can then
+// switch the shared host away mid-CMD12; the card sees a garbled stop
+// (COM_CRC_ERROR) and never leaves rcv. Slower writes, but they work.
 #define SD_SINGLE_SECTOR_WRITES 1
 
 esp_err_t __wrap_sdmmc_write_sectors(sdmmc_card_t *card, const void *src, size_t start_sector, size_t sector_count)
