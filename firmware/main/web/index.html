@@ -207,6 +207,18 @@
       <div class="msg" id="wifi_msg"></div>
       <div class="hint">The new network is tested before it's saved. If it fails, the display goes back to the previous network (and keeps its access point on).</div>
     </section>
+
+    <section>
+      <h2>Tailscale</h2>
+      <label class="check"><input id="ts_enabled" type="checkbox"> Join my tailnet</label>
+      <label for="ts_key">Auth key</label>
+      <input id="ts_key" type="password" maxlength="127" autocomplete="off" spellcheck="false" placeholder="tskey-auth-…">
+      <div class="hint">Make one in the Tailscale admin console under Settings → Keys → Generate auth key. The display
+        joins under its network name above, and its status shows under Connection; from another device on the tailnet,
+        open <code>http://<i>its 100.x address</i>/</code>. Leave the key empty to keep the saved one.</div>
+      <button onclick="saveTailscale()">Save</button>
+      <div class="msg" id="ts_msg"></div>
+    </section>
   </div>
 
   <!-- ===================== AIS NMEA RX ===================== -->
@@ -517,7 +529,7 @@ function showTitle() {
 function showConfig(c) {
   cfg = c;
   showTitle();
-  for (const k of ["net_enabled", "sdr_enabled", "sdr_bias_tee", "adsb_enabled"]) {
+  for (const k of ["net_enabled", "sdr_enabled", "sdr_bias_tee", "adsb_enabled", "ts_enabled"]) {
     if (k in c && document.activeElement !== $(k)) $(k).checked = c[k];
   }
   if ("sdr_gain" in c && document.activeElement !== $("sdr_gain")) $("sdr_gain").value = String(c.sdr_gain);
@@ -529,6 +541,7 @@ function showConfig(c) {
     document.querySelectorAll(".srv_port_show").forEach(e => e.textContent = c.nmea_server.port);
   }
   if ("wl_key" in c) showWlChoice(c);
+  if (document.activeElement !== $("ts_key")) $("ts_key").placeholder = c.ts_key_set ? "saved" : "tskey-auth-…";
   for (const k of ["ais_host", "ais_port", "tide_station", "center_lat", "center_lon", "brightness", "tz_posix",
                    "wx_zone", "wx_buoy", "wx_obs", "wl_key", "adsb_url", "adsb_range_nm", "mdns_name"]) {
     if (document.activeElement !== $(k)) $(k).value = c[k] ?? "";
@@ -568,6 +581,15 @@ function saveConfig(keys, msgId) {
     return setMsg(msgId, "Enter latitude and longitude in decimal degrees.", "bad");
   }
   postConfig(body, msgId);
+}
+
+// The key is sent only when one was typed; the display never sends it back.
+function saveTailscale() {
+  const body = { ts_enabled: $("ts_enabled").checked };
+  const key = $("ts_key").value.trim();
+  if (key) body.ts_key = key;
+  else if (body.ts_enabled && !cfg.ts_key_set) return setMsg("ts_msg", "Paste an auth key first.", "bad");
+  postConfig(body, "ts_msg").then(ok => { if (ok) $("ts_key").value = ""; });
 }
 
 function saveSdr() {

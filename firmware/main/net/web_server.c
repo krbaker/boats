@@ -99,6 +99,13 @@ static esp_err_t config_get(httpd_req_t *req)
     cJSON *o = settings_to_json(&cfg);
     cJSON_AddStringToObject(o, "wifi_ssid", ssid);
     cJSON_AddBoolToObject(o, "wl_secret_set", secret[0] != '\0'); // the secret itself is never sent
+    char *ts_key = malloc(TS_KEY_MAX);
+    if (ts_key) {
+        settings_get_ts_key(ts_key);
+        cJSON_AddBoolToObject(o, "ts_key_set", ts_key[0] != '\0'); // nor the Tailscale key
+        memset(ts_key, 0, TS_KEY_MAX);
+        free(ts_key);
+    }
     if (map_store_card_ok()) {
         cJSON_AddNumberToObject(o, "flag_count", map_store_flag_count());
         cJSON_AddNumberToObject(o, "flags_version", map_store_flags_version());
@@ -123,10 +130,19 @@ static esp_err_t config_post(httpd_req_t *req)
         ok = false;
         strcpy(msg, "invalid value for wl_secret");
     }
+    // Likewise a new Tailscale auth key, if one was pasted.
+    char ts_key[TS_KEY_MAX] = "";
+    settings_json_str(root, "ts_key", ts_key, sizeof(ts_key), &bad);
+    if (ok && (bad || !settings_ts_key_ok(ts_key) || (ts_key[0] && strncmp(ts_key, "tskey-", 6)))) {
+        ok = false;
+        strcpy(msg, "that isn't a Tailscale auth key (tskey-...)");
+    }
     cJSON_Delete(root);
 
     if (!ok) return send_error(req, "400 Bad Request", msg);
     if (secret[0]) settings_set_wl_secret(secret);
+    if (ts_key[0]) settings_set_ts_key(ts_key);
+    memset(ts_key, 0, sizeof(ts_key));
     settings_set(&cfg);
     return config_get(req);
 }

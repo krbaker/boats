@@ -1,5 +1,6 @@
 #include "settings.h"
 
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,7 +19,7 @@
 static const char *TAG = "settings";
 static const char *NS = "aisdisp";
 
-#define MAX_SUBSCRIBERS 8
+#define MAX_SUBSCRIBERS 12
 
 // The settings live on the microSD card, as JSON that can be edited on a
 // computer. Flash keeps a copy for when there's no card. The secrets (Wi-Fi
@@ -56,6 +57,7 @@ static void defaults(settings_t *s)
     s->srv_port = SRV_PORT_DEFAULT;
     strcpy(s->mdns_name, MDNS_NAME_DEFAULT);
     s->adsb_range_nm = ADSB_RANGE_DEFAULT_NM;
+    s->ts_enabled = true; // still needs a key from the web page
 }
 
 static void fwd_key(char *key, size_t cap, int i, const char *name)
@@ -156,6 +158,7 @@ static esp_err_t nvs_save(const settings_t *in)
     nvs_set_u8(h, "adsb_on", in->adsb_enabled);
     nvs_set_str(h, "adsb_url", in->adsb_url);
     nvs_set_u8(h, "adsb_range", in->adsb_range_nm);
+    nvs_set_u8(h, "ts_on", in->ts_enabled);
     err = nvs_commit(h);
     nvs_close(h);
     return err;
@@ -351,6 +354,7 @@ esp_err_t settings_init(void)
         if (nvs_get_u8(h, "adsb_on", &u8) == ESP_OK) s_settings.adsb_enabled = u8;
         get_str(h, "adsb_url", s_settings.adsb_url, sizeof(s_settings.adsb_url));
         if (nvs_get_u8(h, "adsb_range", &u8) == ESP_OK && u8) s_settings.adsb_range_nm = u8;
+        if (nvs_get_u8(h, "ts_on", &u8) == ESP_OK) s_settings.ts_enabled = u8;
         nvs_close(h);
     }
     card_load();
@@ -410,6 +414,7 @@ esp_err_t settings_set(const settings_t *in)
         bits |= SETTINGS_EV_ADSB;
     }
     if (strcmp(old.mdns_name, in->mdns_name)) bits |= SETTINGS_EV_NAME;
+    if (old.ts_enabled != in->ts_enabled) bits |= SETTINGS_EV_TAILSCALE;
     notify(bits);
     return err;
 }
@@ -484,6 +489,38 @@ esp_err_t settings_set_wl_secret(const char *secret)
     nvs_close(h);
     notify(SETTINGS_EV_WEATHER);
     return err;
+}
+
+void settings_get_ts_key(char key[TS_KEY_MAX])
+{
+    key[0] = '\0';
+    nvs_handle_t h;
+    if (nvs_open(NS, NVS_READONLY, &h) != ESP_OK) return;
+    size_t len = TS_KEY_MAX;
+    if (nvs_get_str(h, "ts_key", key, &len) != ESP_OK) key[0] = '\0';
+    nvs_close(h);
+}
+
+esp_err_t settings_set_ts_key(const char *key)
+{
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(NS, NVS_READWRITE, &h);
+    if (err != ESP_OK) return err;
+    nvs_set_str(h, "ts_key", key);
+    err = nvs_commit(h);
+    nvs_close(h);
+    notify(SETTINGS_EV_TAILSCALE);
+    return err;
+}
+
+bool settings_ts_key_ok(const char *key)
+{
+    size_t n = strlen(key);
+    if (n >= TS_KEY_MAX) return false;
+    for (size_t i = 0; i < n; i++) {
+        if (!isalnum((unsigned char)key[i]) && key[i] != '-') return false;
+    }
+    return true;
 }
 
 void settings_get_ap_pass(char pass[16])

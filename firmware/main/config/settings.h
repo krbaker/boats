@@ -70,6 +70,8 @@ typedef struct {
     bool adsb_enabled;
     char adsb_url[128];      // its aircraft.json, e.g. "http://192.168.1.60:8080/data/aircraft.json"
     uint8_t adsb_range_nm;   // shown within this distance of the position
+    // Tailscale (MicroLink): runs when on and an auth key is saved (settings_get_ts_key)
+    bool ts_enabled;
 } settings_t;
 
 #define SDR_GAIN_AUTO       (-1)  // the tuner's own AGC
@@ -87,6 +89,7 @@ typedef struct {
 #define SETTINGS_EV_WEATHER BIT8  // a weather source changed (including the WeatherLink secret)
 #define SETTINGS_EV_ADSB    BIT9  // the dump1090 source, or its range
 #define SETTINGS_EV_NAME    BIT10 // the network name (mdns_name)
+#define SETTINGS_EV_TAILSCALE BIT11 // Tailscale switched on or off, or a new auth key
 
 #define MDNS_NAME_DEFAULT   "ais"
 
@@ -120,6 +123,14 @@ bool settings_take_card_wifi(char ssid[33], char pass[65]);
 // password, so it's never copied around or sent back to the web page.
 void settings_get_wl_secret(char secret[48]);
 esp_err_t settings_set_wl_secret(const char *secret);
+
+// The Tailscale auth key ("tskey-auth-..."), kept apart the same way: only the
+// web page sets it, and it's never sent back. "" clears it.
+#define TS_KEY_MAX 128
+void settings_get_ts_key(char key[TS_KEY_MAX]);
+esp_err_t settings_set_ts_key(const char *key);
+// Letters, digits and '-', as Tailscale's keys are.
+bool settings_ts_key_ok(const char *key);
 
 // The setup access point's password, kept so it's the same every time ("" if
 // none has been made yet).

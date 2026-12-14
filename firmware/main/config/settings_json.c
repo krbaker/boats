@@ -213,6 +213,7 @@ cJSON *settings_to_json(const settings_t *s)
     cJSON_AddBoolToObject(o, "adsb_enabled", s->adsb_enabled);
     cJSON_AddStringToObject(o, "adsb_url", s->adsb_url);
     cJSON_AddNumberToObject(o, "adsb_range_nm", s->adsb_range_nm);
+    cJSON_AddBoolToObject(o, "ts_enabled", s->ts_enabled);
     cJSON *fa = cJSON_AddArrayToObject(o, "retransmit");
     for (int i = 0; i < FWD_DEST_MAX; i++) {
         cJSON *d = cJSON_CreateObject();
@@ -273,6 +274,7 @@ bool settings_from_json(const cJSON *o, settings_t *s, char *msg, size_t cap)
     get_bool(o, "adsb_enabled", &s->adsb_enabled, &bad);
     settings_json_str(o, "adsb_url", s->adsb_url, sizeof(s->adsb_url), &bad);
     if (get_num(o, "adsb_range_nm", 1, ADSB_RANGE_MAX_NM, &d, &bad)) s->adsb_range_nm = (uint8_t)d;
+    get_bool(o, "ts_enabled", &s->ts_enabled, &bad);
 
     cJSON *v;
     if ((v = cJSON_GetObjectItem(o, "filter"))) parse_filter(v, &s->filter, &bad);

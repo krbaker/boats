@@ -126,9 +126,9 @@ CONFIG_USB_HOST_DWC_DMA_CAP_MEMORY_IN_PSRAM=y
 CONFIG_FREERTOS_USE_TRACE_FACILITY=y
 
 # --- Tailscale (MicroLink, net/tailscale.c) ---
-# The auth key is set in menuconfig (MicroLink V2 Configuration → Credentials →
-# Tailscale Auth Key) and so stays in the git-ignored sdkconfig; without one
-# MicroLink never starts. Firmware updates are confirmed by fw_update.c's own
+# The auth key is pasted on the web page's Network tab and kept in NVS, never in
+# the firmware: MicroLink's own menuconfig key is ignored. Without one MicroLink
+# never starts. Firmware updates are confirmed by fw_update.c's own
 # one-minute trial: MicroLink's "keep it only once it reaches the tailnet" would
 # roll back an update on a display that just has no internet.
 # CONFIG_ML_OTA_ROLLBACK is not set
