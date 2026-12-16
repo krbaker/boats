@@ -1,5 +1,6 @@
-// Map screen: chart tiles (draggable), AIS targets, and pills around the
-// round display's border for the time, tide, vessel count, zoom and recentre.
+// Map screen: chart tiles (draggable), AIS targets, and pills for the time,
+// tide, vessel count and zoom: around the border of the round screens, in a
+// bar along the bottom of the 10.1" one (BOARDS_PLAN.md).
 
 #include <math.h>
 #include <stdio.h>
@@ -27,6 +28,13 @@
 #define PILL_EDGE_GAP   4       // px between the pills and the edge of the screen
 #define PILL_PAD_DEG    4       // extra arc either side of a pill's text
 #define PILL_WIDTH      (lv_font_get_line_height(&lv_font_montserrat_28) + 10)  // every pill is this thick
+// The 10.1" screen's bar: the same pills, straight, in a row along the bottom.
+#define BAR_PILL_H      52      // each pill's height
+#define BAR_EDGE_GAP    8       // px below the bar and either side of it
+#define BAR_GAP_MIN     16      // between the groups (Vessels, Time, Tide, Zoom) at the least
+#define BAR_ZOOM_GAP    6       // between the three zoom pills
+#define BAR_PAD_PX      6       // extra length either side of a pill's text
+#define BAR_ZOOM_BTN_PX 28      // the + and - pills' length, besides their round ends
 #define MIN_SHIP_LEN    18      // px; ships are never drawn smaller than this
 #define MIN_SHIP_WIDTH  8
 #define HULL_TRUE_LEVEL 2       // hulls are to scale up to this zoom level (0 = closest), and no smaller beyond it
@@ -51,9 +59,10 @@
 #define WIND_STALE_S    3600    // the wind arrow goes after an hour without a reading
 #define WAVE_STALE_S    (3 * 3600)
 #define GUST_SHOW_MPH   10      // show the gust when it's this far above the average
-#define WIND_TAIL_R     (UI_CENTER - 44)    // px from the centre: the wind and wave arrows, just inside the bubbles
-#define WIND_HEAD_R     (UI_CENTER - 98)
-#define WIND_TIP_R      (UI_CENTER - 136)
+#define WIND_TAIL_IN    44      // the wind and wave arrows' tails: px in from the round screen's rim, just inside the bubbles
+#define WIND_EDGE_IN    34      // or on the rectangle, px in from its edges (and above the bar)
+#define WIND_HEAD_LEN   54      // tail to head, px
+#define WIND_TIP_LEN    92      // tail to tip
 #define WIND_SHAFT_W    48
 #define WIND_HEAD_W     78
 #define WX_OVERLAP_DEG  16      // wind and wave arrows this close in direction share one label
@@ -104,23 +113,27 @@ typedef struct {
     int nlevels;
 } view_t;
 
-// A curved, round-ended strip around the edge of the screen holding a short
-// piece of text. Pills are drawn on the overlay; the text is an arclabel on top.
+// A round-ended strip holding a short piece of text: on the round screens
+// curved around the edge, the text an arclabel; on the rectangle straight, in
+// the bar along the bottom, the text a label. Pills are drawn on the overlay.
+// Positions and lengths along a pill are in its units: degrees round the
+// round screen (0 = 3 o'clock, clockwise), px from the left on the bar.
 typedef struct {
     lv_obj_t *lbl;
     char text[96];
-    float center;           // degrees, 0 = 3 o'clock, clockwise
-    float min_span;         // degrees
-    float span;             // degrees covered by the text (plus padding); caps extend beyond
-    int16_t width;          // radial thickness, px
+    float center;           // where its middle is (on the bar, set by bar_layout())
+    float min_span;
+    float span;             // covered by the text (plus padding); caps extend beyond
+    int16_t width;          // thickness, px
     bool hidden, pressed, disabled;
     float icon_deg;         // room after the text for an icon (the weather in the time bubble)
     float lead_deg;         // room before the text for an icon (Wi-Fi in the time bubble)
     lv_obj_t *lbl2;         // optional second piece of text, after an icon (waves in the tide bubble)
     char text2[32];
+    float t1, t2;           // the two pieces' lengths
     float mid_deg;          // room for the icon between the two pieces
-    float mid_angle;        // where that icon goes, screen degrees
-    int dir;                // +1 if the text reads clockwise, -1 if counter-clockwise
+    float mid_angle;        // where that icon goes
+    int dir;                // +1 if the text reads clockwise (or on the bar), -1 if counter-clockwise
     void (*on_tap)(void);
 } pill_t;
 
@@ -176,11 +189,35 @@ static struct {
 // Edge pills
 // ---------------------------------------------------------------------------
 
-static inline int pill_outer_r(void) { return UI_CENTER - PILL_EDGE_GAP; }
+static inline int pill_outer_r(void) { return UI_SIZE / 2 - PILL_EDGE_GAP; }
 static inline float px_to_deg(float px, float r) { return px / r * 180.0f / (float)M_PI; }
+static inline float pill_mid_r(const pill_t *p) { return pill_outer_r() - p->width / 2.0f; }
+static inline int32_t bar_top(void) { return UI_H - BAR_EDGE_GAP - BAR_PILL_H; }
+static inline float bar_cy(void) { return bar_top() + BAR_PILL_H / 2.0f; }
+#define PILL_PAD (UI_ROUND ? (float)PILL_PAD_DEG : (float)BAR_PAD_PX)
+
+// px along a pill, in its units.
+static inline float pill_len(const pill_t *p, float px) { return UI_ROUND ? px_to_deg(px, pill_mid_r(p)) : px; }
+
+// The point on the pill's centre line at `at`.
+static lv_point_precise_t pill_point(const pill_t *p, float at)
+{
+    if (!UI_ROUND) return (lv_point_precise_t){at, bar_cy()};
+    float a = at * (float)M_PI / 180, rm = pill_mid_r(p);
+    return (lv_point_precise_t){UI_CX + rm * cosf(a), UI_CY + rm * sinf(a)};
+}
 
 static lv_obj_t *pill_label(pill_t *p, const lv_font_t *font, float center, lv_arclabel_dir_t dir)
 {
+    if (!UI_ROUND) {
+        lv_obj_t *l = lv_label_create(s_scr);
+        lv_obj_set_clickable(l, false);
+        lv_obj_set_style_text_font(l, font, 0);
+        lv_obj_set_style_text_color(l, lv_color_white(), 0);
+        lv_label_set_recolor(l, true);
+        lv_label_set_text(l, "");
+        return l;
+    }
     lv_obj_t *a = lv_arclabel_create(s_scr);
     lv_obj_set_size(a, UI_SIZE, UI_SIZE);
     lv_obj_center(a);
@@ -198,15 +235,40 @@ static lv_obj_t *pill_label(pill_t *p, const lv_font_t *font, float center, lv_a
     return a;
 }
 
+static void pill_label_text(lv_obj_t *lbl, const char *text)
+{
+    if (UI_ROUND) lv_arclabel_set_text(lbl, text);
+    else lv_label_set_text(lbl, text);
+}
+
+static lv_point_t label_size(lv_obj_t *lbl, const char *text)
+{
+    lv_point_t size;
+    lv_text_get_size(&size, text, lv_obj_get_style_text_font(lbl, 0), 0, 0, LV_COORD_MAX,
+                     UI_ROUND ? LV_TEXT_FLAG_NONE : LV_TEXT_FLAG_RECOLOR);
+    return size;
+}
+
+// A pill's text centred at `at`.
+static void pill_label_at(const pill_t *p, lv_obj_t *lbl, const char *text, float at)
+{
+    if (UI_ROUND) {
+        lv_arclabel_set_angle_start(lbl, at - 60);
+        return;
+    }
+    lv_point_t size = label_size(lbl, text);
+    lv_obj_set_pos(lbl, (int32_t)lroundf(at - size.x / 2.0f), (int32_t)lroundf(bar_cy() - size.y / 2.0f));
+}
+
 static void pill_create(pill_t *p, const lv_font_t *font, float center, float min_span, lv_arclabel_dir_t dir,
                         void (*on_tap)(void))
 {
     p->center = center;
     p->min_span = p->span = min_span;
-    p->width = PILL_WIDTH;
+    p->width = UI_ROUND ? PILL_WIDTH : BAR_PILL_H;
     p->on_tap = on_tap;
     p->hidden = true;
-    p->dir = dir == LV_ARCLABEL_DIR_COUNTER_CLOCKWISE ? -1 : 1;
+    p->dir = UI_ROUND && dir == LV_ARCLABEL_DIR_COUNTER_CLOCKWISE ? -1 : 1;
     p->lbl = pill_label(p, font, center, dir);
 }
 
@@ -217,28 +279,74 @@ static void pill_create(pill_t *p, const lv_font_t *font, float center, float mi
 // use the straight width too, so the icon never touches it.
 static float text_deg(lv_obj_t *lbl, const char *text, const pill_t *p)
 {
-    lv_point_t size;
-    lv_text_get_size(&size, text, lv_obj_get_style_text_font(lbl, 0), 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-    return fmaxf((float)lv_arclabel_get_text_angle(lbl), px_to_deg(size.x, pill_outer_r() - p->width / 2.0f));
+    float w = pill_len(p, (float)label_size(lbl, text).x);
+    return UI_ROUND ? fmaxf((float)lv_arclabel_get_text_angle(lbl), w) : w;
 }
+
+// Where the text goes, from the pill's centre and length.
+static void pill_place_labels(pill_t *p)
+{
+    if (p->text2[0]) {
+        // Any lead icon, text, icon, second text, in reading order (which runs
+        // backwards in screen angles along the bottom of the round screen).
+        float start = p->center - p->dir * (p->span / 2 - PILL_PAD - p->lead_deg);
+        pill_label_at(p, p->lbl, p->text, start + p->dir * p->t1 / 2);
+        p->mid_angle = start + p->dir * (p->t1 + p->mid_deg / 2);
+        pill_label_at(p, p->lbl2, p->text2, start + p->dir * (p->t1 + p->mid_deg + p->t2 / 2));
+    } else {
+        pill_label_at(p, p->lbl, p->text, p->center + (p->lead_deg - p->icon_deg) / 2);
+    }
+}
+
+static void bar_layout(void);
 
 static void pill_layout(pill_t *p)
 {
     if (p->text2[0]) {
-        // Any lead icon, text, icon, second text, in reading order (which runs
-        // backwards in screen angles along the bottom of the screen).
-        float t1 = text_deg(p->lbl, p->text, p), t2 = text_deg(p->lbl2, p->text2, p);
-        p->span = fmaxf(p->min_span, p->lead_deg + t1 + p->mid_deg + t2 + 2 * PILL_PAD_DEG);
-        float start = p->center - p->dir * (p->span / 2 - PILL_PAD_DEG - p->lead_deg);
-        lv_arclabel_set_angle_start(p->lbl, start + p->dir * t1 / 2 - 60);
-        p->mid_angle = start + p->dir * (t1 + p->mid_deg / 2);
-        lv_arclabel_set_angle_start(p->lbl2, start + p->dir * (t1 + p->mid_deg + t2 / 2) - 60);
+        p->t1 = text_deg(p->lbl, p->text, p);
+        p->t2 = text_deg(p->lbl2, p->text2, p);
+        p->span = fmaxf(p->min_span, p->lead_deg + p->t1 + p->mid_deg + p->t2 + 2 * PILL_PAD);
     } else {
-        float t = p->icon_deg || p->lead_deg ? text_deg(p->lbl, p->text, p) : (float)lv_arclabel_get_text_angle(p->lbl);
-        p->span = fmaxf(p->min_span, t + 2 * PILL_PAD_DEG + p->lead_deg + p->icon_deg);
-        lv_arclabel_set_angle_start(p->lbl, p->center + (p->lead_deg - p->icon_deg) / 2 - 60);
+        float t = p->icon_deg || p->lead_deg || !UI_ROUND ? text_deg(p->lbl, p->text, p)
+                                                         : (float)lv_arclabel_get_text_angle(p->lbl);
+        p->span = fmaxf(p->min_span, t + 2 * PILL_PAD + p->lead_deg + p->icon_deg);
     }
+    if (UI_ROUND) pill_place_labels(p);
+    else bar_layout(); // a longer pill moves the others along
     if (s_overlay) lv_obj_invalidate(s_overlay);
+}
+
+// The bar along the bottom of the rectangle: Vessels, Time and Tide from the
+// left, then the zoom pills (- radius +) at the right, the gaps between the
+// four groups equal.
+static void bar_layout(void)
+{
+    float x = UI_W - BAR_EDGE_GAP;
+    static const int zoom[] = {PILL_ZOOM_IN, PILL_ZOOM, PILL_ZOOM_OUT};
+    for (int i = 0; i < 3; i++) {
+        pill_t *p = &s_pills[zoom[i]];
+        float len = p->span + p->width;
+        p->center = x - len / 2;
+        x -= len + BAR_ZOOM_GAP;
+    }
+    float right = x + BAR_ZOOM_GAP; // the zoom group's left end
+    static const int left[] = {PILL_STATUS, PILL_TIME, PILL_TIDE};
+    float used = 0;
+    for (int i = 0; i < 3; i++) {
+        const pill_t *p = &s_pills[left[i]];
+        if (!p->hidden) used += p->span + p->width;
+    }
+    float gap = fmaxf(BAR_GAP_MIN, (right - BAR_EDGE_GAP - used) / 3);
+    x = BAR_EDGE_GAP;
+    for (int i = 0; i < 3; i++) {
+        pill_t *p = &s_pills[left[i]];
+        if (p->hidden) continue;
+        p->center = x + (p->span + p->width) / 2;
+        x += p->span + p->width + gap;
+    }
+    for (int i = 0; i < PILL_COUNT; i++) {
+        if (s_pills[i].lbl) pill_place_labels(&s_pills[i]);
+    }
 }
 
 // A second piece of text after the first, with room for an icon between
@@ -247,8 +355,8 @@ static void pill_set_text2(pill_t *p, const char *text, float mid_px)
 {
     if (strcmp(p->text2, text) == 0) return;
     strlcpy(p->text2, text, sizeof(p->text2));
-    lv_arclabel_set_text(p->lbl2, text);
-    p->mid_deg = text[0] ? px_to_deg(mid_px, pill_outer_r() - p->width / 2.0f) : 0;
+    pill_label_text(p->lbl2, text);
+    p->mid_deg = text[0] ? pill_len(p, mid_px) : 0;
     pill_layout(p);
 }
 
@@ -256,14 +364,14 @@ static void pill_set_text(pill_t *p, const char *text)
 {
     if (strcmp(p->text, text) == 0 && p->hidden == !text[0]) return;
     strlcpy(p->text, text, sizeof(p->text));
-    lv_arclabel_set_text(p->lbl, text);
+    pill_label_text(p->lbl, text);
     p->hidden = !text[0];
     pill_layout(p);
 }
 
 static void pill_set_icon_room(pill_t *p, float px)
 {
-    float deg = px ? px_to_deg(px, pill_outer_r() - p->width / 2.0f) : 0;
+    float deg = px ? pill_len(p, px) : 0;
     if (fabsf(deg - p->icon_deg) < 0.01f) return;
     p->icon_deg = deg;
     pill_layout(p);
@@ -271,7 +379,7 @@ static void pill_set_icon_room(pill_t *p, float px)
 
 static void pill_set_lead_room(pill_t *p, float px)
 {
-    float deg = px ? px_to_deg(px, pill_outer_r() - p->width / 2.0f) : 0;
+    float deg = px ? pill_len(p, px) : 0;
     if (fabsf(deg - p->lead_deg) < 0.01f) return;
     p->lead_deg = deg;
     pill_layout(p);
@@ -283,14 +391,38 @@ static void pill_set_disabled(pill_t *p, bool disabled)
     lv_obj_set_style_text_opa(p->lbl, disabled ? LV_OPA_30 : LV_OPA_COVER, 0);
 }
 
+// A pill on the bar: its whole area, round ends included, grown by `grow` px.
+static lv_area_t bar_pill_area(const pill_t *p, int32_t grow)
+{
+    float half = (p->span + p->width) / 2;
+    return (lv_area_t){(int32_t)lroundf(p->center - half) - grow, bar_top() - grow,
+                       (int32_t)lroundf(p->center + half) - 1 + grow, bar_top() + BAR_PILL_H - 1 + grow};
+}
+
 static void draw_pills(lv_layer_t *layer)
 {
     for (int i = 0; i < PILL_COUNT; i++) {
         const pill_t *p = &s_pills[i];
         if (p->hidden) continue;
+        lv_color_t body = p->pressed && !p->disabled ? UI_COLOR_ACCENT : lv_color_black();
+        lv_opa_t body_opa = p->pressed && !p->disabled ? LV_OPA_80 : LV_OPA_60;
+        if (!UI_ROUND) {
+            lv_draw_rect_dsc_t d;
+            lv_draw_rect_dsc_init(&d);
+            d.radius = LV_RADIUS_CIRCLE;
+            d.bg_color = lv_color_black(); // soft dark edge, then the body
+            d.bg_opa = LV_OPA_30;
+            lv_area_t a = bar_pill_area(p, 2);
+            lv_draw_rect(layer, &d, &a);
+            d.bg_color = body;
+            d.bg_opa = body_opa;
+            a = bar_pill_area(p, 0);
+            lv_draw_rect(layer, &d, &a);
+            continue;
+        }
         lv_draw_arc_dsc_t d;
         lv_draw_arc_dsc_init(&d);
-        d.center = (lv_point_t){UI_CENTER, UI_CENTER};
+        d.center = (lv_point_t){UI_CX, UI_CY};
         d.start_angle = fmodf(p->center - p->span / 2 + 360, 360);
         d.end_angle = fmodf(p->center + p->span / 2 + 360, 360);
         d.rounded = 1;
@@ -302,8 +434,8 @@ static void draw_pills(lv_layer_t *layer)
         lv_draw_arc(layer, &d);
         d.radius = pill_outer_r();
         d.width = p->width;
-        d.color = p->pressed && !p->disabled ? UI_COLOR_ACCENT : lv_color_black();
-        d.opa = p->pressed && !p->disabled ? LV_OPA_80 : LV_OPA_60;
+        d.color = body;
+        d.opa = body_opa;
         lv_draw_arc(layer, &d);
     }
 }
@@ -316,7 +448,20 @@ static void draw_pills(lv_layer_t *layer)
 static lv_point_precise_t at_bearing(float bearing, float r)
 {
     float a = (bearing - 90) * (float)M_PI / 180;
-    return (lv_point_precise_t){UI_CENTER + r * cosf(a), UI_CENTER + r * sinf(a)};
+    return (lv_point_precise_t){UI_CX + r * cosf(a), UI_CY + r * sinf(a)};
+}
+
+// How far from the centre an arrow's tail sits along bearing b: just inside
+// the round screen's bubbles, or on the rectangle where the bearing meets its
+// edge, inset, and above the bar.
+static float arrow_tail_r(float b)
+{
+    if (UI_ROUND) return UI_SIZE / 2 - WIND_TAIL_IN;
+    float a = (b - 90) * (float)M_PI / 180, dx = cosf(a), dy = sinf(a), r = INFINITY;
+    if (fabsf(dx) > 1e-4f) r = fminf(r, (UI_CX - WIND_EDGE_IN) / fabsf(dx));
+    if (dy < -1e-4f) r = fminf(r, (UI_CY - WIND_EDGE_IN) / -dy);
+    if (dy > 1e-4f) r = fminf(r, (bar_top() - WIND_EDGE_IN - UI_CY) / dy);
+    return r;
 }
 
 static lv_point_precise_t offset(lv_point_precise_t p, float bearing, float side)
@@ -375,10 +520,11 @@ static void text_at_color(lv_layer_t *layer, const char *text, const lv_font_t *
     }
 }
 
-// An arrow pointing in from the rim along bearing b, translucent, outlined.
+// An arrow pointing in from the edge along bearing b, translucent, outlined.
 static void draw_arrow(lv_layer_t *layer, float b, lv_color_t color, lv_opa_t opa)
 {
-    lv_point_precise_t tail = at_bearing(b, WIND_TAIL_R), head = at_bearing(b, WIND_HEAD_R), tip = at_bearing(b, WIND_TIP_R);
+    float r = arrow_tail_r(b);
+    lv_point_precise_t tail = at_bearing(b, r), head = at_bearing(b, r - WIND_HEAD_LEN), tip = at_bearing(b, r - WIND_TIP_LEN);
     lv_point_precise_t pts[7] = {
         offset(tail, b, -WIND_SHAFT_W / 2), offset(head, b, -WIND_SHAFT_W / 2), offset(head, b, -WIND_HEAD_W / 2), tip,
         offset(head, b, WIND_HEAD_W / 2),   offset(head, b, WIND_SHAFT_W / 2),  offset(tail, b, WIND_SHAFT_W / 2),
@@ -400,7 +546,7 @@ static void draw_arrow(lv_layer_t *layer, float b, lv_color_t color, lv_opa_t op
 // Where an arrow's label goes: on its shaft.
 static lv_point_precise_t arrow_label_at(float b)
 {
-    return at_bearing(b, (WIND_TAIL_R + WIND_HEAD_R) / 2.0f + 2);
+    return at_bearing(b, arrow_tail_r(b) - WIND_HEAD_LEN / 2.0f + 2);
 }
 
 typedef struct {
@@ -506,23 +652,21 @@ static void draw_time_icon(lv_layer_t *layer)
 {
     const pill_t *p = &s_pills[PILL_TIME];
     if (!s_wx.icon_on || p->hidden) return;
-    float rm = pill_outer_r() - p->width / 2.0f;
-    float edge = p->center + p->span / 2 + px_to_deg(p->width / 2.0f, rm); // the bubble's end (its round cap)
-    float text_end = p->center + p->span / 2 - PILL_PAD_DEG - p->icon_deg;
+    float edge = p->center + p->span / 2 + pill_len(p, p->width / 2.0f); // the bubble's end (its round cap)
+    float text_end = p->center + p->span / 2 - PILL_PAD - p->icon_deg;
     float mid = (text_end + edge) / 2;
-    float group = px_to_deg(WX_ICON_PX + (s_wx.alert ? WX_ALERT_PX : 0), rm);
-    float icon_mid = mid - group / 2 + px_to_deg(WX_ICON_PX / 2.0f, rm);
+    float group = pill_len(p, WX_ICON_PX + (s_wx.alert ? WX_ALERT_PX : 0));
+    float icon_mid = mid - group / 2 + pill_len(p, WX_ICON_PX / 2.0f);
     float end = mid + group / 2; // where the "!" ends
-    float a = icon_mid * (float)M_PI / 180;
-    int32_t cx = (int32_t)lroundf(UI_CENTER + rm * cosf(a)), cy = (int32_t)lroundf(UI_CENTER + rm * sinf(a));
+    lv_point_precise_t ic = pill_point(p, icon_mid);
+    int32_t cx = (int32_t)lroundf(ic.x), cy = (int32_t)lroundf(ic.y);
     lv_draw_image_dsc_t d;
     lv_draw_image_dsc_init(&d);
     d.src = &s_wx_img;
     lv_area_t area = {cx - WX_ICON_PX / 2, cy - WX_ICON_PX / 2, cx + WX_ICON_PX / 2 - 1, cy + WX_ICON_PX / 2 - 1};
     lv_draw_image(layer, &d, &area);
     if (s_wx.alert) {
-        float ea = (end - px_to_deg(WX_ALERT_PX / 2.0f, rm)) * (float)M_PI / 180;
-        lv_point_precise_t c = {UI_CENTER + rm * cosf(ea), UI_CENTER + rm * sinf(ea)};
+        lv_point_precise_t c = pill_point(p, end - pill_len(p, WX_ALERT_PX / 2.0f));
         lv_draw_label_dsc_t ld;
         lv_draw_label_dsc_init(&ld);
         ld.text = "!";
@@ -538,7 +682,7 @@ static void draw_time_icon(lv_layer_t *layer)
 static void net_icon_room(float *start, float *end)
 {
     const pill_t *p = &s_pills[PILL_TIME];
-    *start = p->center - p->span / 2 + PILL_PAD_DEG;
+    *start = p->center - p->span / 2 + PILL_PAD;
     *end = *start + p->lead_deg;
 }
 
@@ -546,12 +690,12 @@ static void draw_net_icon(lv_layer_t *layer)
 {
     const pill_t *p = &s_pills[PILL_TIME];
     if (s_net.kind == NET_ICON_NONE || p->hidden || !p->lead_deg) return;
-    float rm = pill_outer_r() - p->width / 2.0f, start, end;
+    float start, end;
     net_icon_room(&start, &end);
     // Midway between the bubble's end (its round cap) and the start of the time.
-    float edge = start - PILL_PAD_DEG - px_to_deg(p->width / 2.0f, rm);
-    float a = ((edge + end) / 2) * (float)M_PI / 180;
-    int32_t cx = (int32_t)lroundf(UI_CENTER + rm * cosf(a)), cy = (int32_t)lroundf(UI_CENTER + rm * sinf(a));
+    float edge = start - PILL_PAD - pill_len(p, p->width / 2.0f);
+    lv_point_precise_t at = pill_point(p, (edge + end) / 2);
+    int32_t cx = (int32_t)lroundf(at.x), cy = (int32_t)lroundf(at.y);
 
     // A quarter-circle fan opening upwards from a point near the bottom.
     lv_point_t o = {cx, cy + 12};
@@ -620,8 +764,8 @@ static void draw_tide_wave_icon(lv_layer_t *layer)
 {
     const pill_t *p = &s_pills[PILL_TIDE];
     if (p->hidden || !p->text2[0]) return;
-    float rm = pill_outer_r() - p->width / 2.0f, a = p->mid_angle * (float)M_PI / 180;
-    int32_t cx = (int32_t)lroundf(UI_CENTER + rm * cosf(a)), cy = (int32_t)lroundf(UI_CENTER + rm * sinf(a));
+    lv_point_precise_t at = pill_point(p, p->mid_angle);
+    int32_t cx = (int32_t)lroundf(at.x), cy = (int32_t)lroundf(at.y);
     lv_draw_image_dsc_t d;
     lv_draw_image_dsc_init(&d);
     d.src = &s_wave_img;
@@ -697,11 +841,18 @@ static void update_weather(void)
 // Tappable pill under the point, or NULL.
 static pill_t *pill_at(lv_point_t pt)
 {
-    float dx = pt.x - UI_CENTER, dy = pt.y - UI_CENTER, r = hypotf(dx, dy);
+    float dx = pt.x - UI_CX, dy = pt.y - UI_CY, r = hypotf(dx, dy);
     float ang = atan2f(dy, dx) * 180.0f / (float)M_PI;
     for (int i = 0; i < PILL_COUNT; i++) {
         pill_t *p = &s_pills[i];
         if (!p->on_tap || p->hidden) continue;
+        if (!UI_ROUND) {
+            // The pill, with a little slop for fingers: half the gap between
+            // the zoom pills, more above.
+            lv_area_t a = bar_pill_area(p, BAR_ZOOM_GAP / 2);
+            if (pt.x >= a.x1 && pt.x <= a.x2 && pt.y >= a.y1 - 12) return p;
+            continue;
+        }
         if (r < pill_outer_r() - p->width - 12) continue; // a little slop inwards for fingers
         float cap = px_to_deg(p->width / 2.0f, pill_outer_r() - p->width / 2.0f);
         float diff = fabsf(fmodf(ang - p->center + 540, 360) - 180);
@@ -732,7 +883,7 @@ static void update_view(void)
         s_view.m_per_px = l->m_per_px;
         // Chart sets are rendered for 800 px: on a smaller screen the same
         // tiles show less, and the zoom bubble says how much.
-        s_view.radius_nm = l->radius_nm * UI_SIZE / 800.0f;
+        s_view.radius_nm = l->radius_nm * UI_SIZE / 800.0f; // to the nearer edge, on the rectangle
         s_view.hull_m_per_px = m->levels[HULL_TRUE_LEVEL < m->nlevels ? HULL_TRUE_LEVEL : m->nlevels - 1].m_per_px;
     } else {
         s_view.nlevels = sizeof(k_default_radii) / sizeof(k_default_radii[0]);
@@ -744,11 +895,12 @@ static void update_view(void)
         s_view.hull_m_per_px = 2 * k_default_radii[HULL_TRUE_LEVEL] * 1852.0f / UI_SIZE;
     }
 
-    double half = UI_CENTER * s_view.merc_px;
+    // The pan limit is the same on every screen: from the shorter side.
+    double half = UI_SIZE / 2 * s_view.merc_px, half_x = UI_CX * s_view.merc_px, half_y = UI_CY * s_view.merc_px;
     double lim = fmax(0, s_view.pan_half - half);
     s_view.cx = fmin(fmax(s_view.cx, s_view.pan_x - lim), s_view.pan_x + lim);
     s_view.cy = fmin(fmax(s_view.cy, s_view.pan_y - lim), s_view.pan_y + lim);
-    s_view.bbox = (geo_bbox_t){s_view.cx - half, s_view.cy - half, s_view.cx + half, s_view.cy + half};
+    s_view.bbox = (geo_bbox_t){s_view.cx - half_x, s_view.cy - half_y, s_view.cx + half_x, s_view.cy + half_y};
 
     char buf[16];
     snprintf(buf, sizeof(buf), "%g nm", s_view.radius_nm);
@@ -784,12 +936,21 @@ static void view_go_home(void)
 // Chart tiles
 // ---------------------------------------------------------------------------
 
-// Does the w x h rectangle at (x, y) touch the round screen?
+// Does the w x h rectangle at (x, y) touch the screen?
 static bool on_screen(int32_t x, int32_t y, int32_t w, int32_t h)
 {
-    int32_t nx = LV_CLAMP(x, UI_CENTER, x + w), ny = LV_CLAMP(y, UI_CENTER, y + h);
-    int32_t dx = nx - UI_CENTER, dy = ny - UI_CENTER;
-    return dx * dx + dy * dy <= UI_CENTER * UI_CENTER;
+    if (!UI_ROUND) return x < UI_W && y < UI_H && x + w > 0 && y + h > 0;
+    int32_t nx = LV_CLAMP(x, UI_CX, x + w), ny = LV_CLAMP(y, UI_CY, y + h);
+    int32_t dx = nx - UI_CX, dy = ny - UI_CY;
+    return dx * dx + dy * dy <= UI_CX * UI_CX;
+}
+
+// Is (x, y) on the screen, or within margin px of it?
+static bool near_screen(float x, float y, float margin)
+{
+    if (!UI_ROUND) return x > -margin && x < UI_W + margin && y > -margin && y < UI_H + margin;
+    float dx = x - UI_CX, dy = y - UI_CY, r = UI_CX + margin;
+    return dx * dx + dy * dy <= r * r;
 }
 
 static void map_draw_cb(lv_event_t *e)
@@ -1493,10 +1654,9 @@ static void draw_adsb(lv_layer_t *layer, placed_t *pl, int64_t now_us)
 {
     const adsb_aircraft_t *a = &pl->ac->a;
     float x, y;
-    geo_project(&s_view.bbox, UI_SIZE, UI_SIZE, a->lat, a->lon, &x, &y);
-    float dx = x - UI_CENTER, dy = y - UI_CENTER;
+    geo_project(&s_view.bbox, UI_W, UI_H, a->lat, a->lon, &x, &y);
     pl->shown = false;
-    if (dx * dx + dy * dy > (float)(UI_CENTER + 40) * (UI_CENTER + 40)) return; // off the round screen
+    if (!near_screen(x, y, 40)) return;
 
     lv_opa_t opa = adsb_stale(pl->ac, now_us) ? LV_OPA_50 : LV_OPA_COVER;
     lv_color_t color = adsb_is_emergency(a) ? ADSB_EMERG_COLOR : ADSB_COLOR;
@@ -1551,14 +1711,15 @@ static struct {
     bool boat, plane, plane_ok; // plane_ok: dump1090 is answering (else the plane is greyed)
 } s_status_icons;
 
-static void draw_pill_icon(lv_layer_t *layer, const part_t *src, int n, float angle_deg, lv_color_t color)
+static void draw_pill_icon(lv_layer_t *layer, const part_t *src, int n, float at, lv_color_t color)
 {
     const pill_t *p = &s_pills[PILL_STATUS];
-    float rm = pill_outer_r() - p->width / 2.0f, a = angle_deg * (float)M_PI / 180;
     part_t parts[4];
     memcpy(parts, src, n * sizeof(parts[0]));
-    float h = a + (float)M_PI / 2; // icon up = out towards the rim
-    parts_place(parts, n, sinf(h), cosf(h), UI_CENTER + rm * cosf(a), UI_CENTER + rm * sinf(a));
+    // Round: icon up = out towards the rim. On the bar: upright.
+    float h = UI_ROUND ? at * (float)M_PI / 180 + (float)M_PI / 2 : 0;
+    lv_point_precise_t c = pill_point(p, at);
+    parts_place(parts, n, sinf(h), cosf(h), c.x, c.y);
     for (int i = 0; i < n; i++) {
         const part_t *q = &parts[i];
         for (int k = 1; k + 1 < q->n; k++) draw_triangle(layer, q->p[0], q->p[k], q->p[k + 1], color, LV_OPA_COVER);
@@ -1573,9 +1734,8 @@ static void draw_status_icons(lv_layer_t *layer)
     lv_color_t w = lv_color_white();
     if (s_status_icons.boat && p->lead_deg) {
         // As far before the count as the plane is before the aircraft count.
-        float rm = pill_outer_r() - p->width / 2.0f;
-        float text = p->center - p->dir * (p->span / 2 - PILL_PAD_DEG - p->lead_deg);
-        float at = text - p->dir * px_to_deg(STATUS_ICON_GAP_PX + STATUS_ICON_PX / 2.0f, rm);
+        float text = p->center - p->dir * (p->span / 2 - PILL_PAD - p->lead_deg);
+        float at = text - p->dir * pill_len(p, STATUS_ICON_GAP_PX + STATUS_ICON_PX / 2.0f);
         part_t boat[3];
         POLY(&boat[0], w, {-11, 4}, {11, 4}, {7, 9}, {-7, 9});  // hull
         POLY(&boat[1], w, {1, -11}, {1, 2}, {9, 2});           // mainsail
@@ -1658,10 +1818,9 @@ static void draw_vessel(lv_layer_t *layer, placed_t *pl, int64_t now_us)
 {
     const vessel_t *v = pl->v;
     float x, y;
-    geo_project(&s_view.bbox, UI_SIZE, UI_SIZE, v->lat, v->lon, &x, &y);
-    float dx = x - UI_CENTER, dy = y - UI_CENTER;
+    geo_project(&s_view.bbox, UI_W, UI_H, v->lat, v->lon, &x, &y);
     pl->shown = false;
-    if (dx * dx + dy * dy > (float)(UI_CENTER + 40) * (UI_CENTER + 40)) return; // off the round screen
+    if (!near_screen(x, y, 40)) return;
 
     bool stale = vessel_stale(v, now_us);
     lv_opa_t opa = stale ? LV_OPA_50 : LV_OPA_COVER;
@@ -1862,9 +2021,8 @@ static void draw_met_stations(lv_layer_t *layer, int64_t now)
         const ais_met_t *m = &s_met[i].m;
         if (!(m->fields & AIS_MET_POS)) continue;
         float x, y;
-        geo_project(&s_view.bbox, UI_SIZE, UI_SIZE, m->lat, m->lon, &x, &y);
-        float dx = x - UI_CENTER, dy = y - UI_CENTER;
-        if (dx * dx + dy * dy > (float)(UI_CENTER + 40) * (UI_CENTER + 40)) continue;
+        geo_project(&s_view.bbox, UI_W, UI_H, m->lat, m->lon, &x, &y);
+        if (!near_screen(x, y, 40)) continue;
         lv_opa_t opa = now - s_met[i].last_us > (int64_t)MET_STALE_S * 1000000 ? LV_OPA_50 : LV_OPA_COVER;
         if (m->fields & AIS_MET_WIND) draw_barb(layer, x, y, m, opa);
         // The station: an open circle (filled dark, so it shows on light water too).
@@ -2138,7 +2296,7 @@ static void chooser_create(void)
 {
     s_chooser = lv_obj_create(s_scr); // dims the map; a tap outside the box closes it
     lv_obj_remove_style_all(s_chooser);
-    lv_obj_set_size(s_chooser, UI_SIZE, UI_SIZE);
+    lv_obj_set_size(s_chooser, UI_W, UI_H);
     lv_obj_set_style_bg_color(s_chooser, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(s_chooser, LV_OPA_50, 0);
     lv_obj_set_scrollable(s_chooser, false);
@@ -2203,13 +2361,13 @@ lv_obj_t *ui_map_create(void)
 
     s_maplayer = lv_obj_create(s_scr);
     lv_obj_remove_style_all(s_maplayer);
-    lv_obj_set_size(s_maplayer, UI_SIZE, UI_SIZE);
+    lv_obj_set_size(s_maplayer, UI_W, UI_H);
     lv_obj_set_clickable(s_maplayer, false);
     lv_obj_add_event_cb(s_maplayer, map_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
 
     s_overlay = lv_obj_create(s_scr);
     lv_obj_remove_style_all(s_overlay);
-    lv_obj_set_size(s_overlay, UI_SIZE, UI_SIZE);
+    lv_obj_set_size(s_overlay, UI_W, UI_H);
     lv_obj_set_clickable(s_overlay, true);
     lv_obj_set_scrollable(s_overlay, false);
     lv_obj_add_event_cb(s_overlay, overlay_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
@@ -2231,16 +2389,18 @@ lv_obj_t *ui_map_create(void)
     lv_obj_align(s_msg, LV_ALIGN_CENTER, 0, 150);
     lv_obj_set_clickable(s_msg, false);
 
-    // Pills around the edge. Angles: 0 = 3 o'clock, increasing clockwise.
+    // Pills around the edge. Angles: 0 = 3 o'clock, increasing clockwise. On
+    // the rectangle, bar_layout() places them instead.
     pill_create(&s_pills[PILL_TIME], &lv_font_montserrat_28, 270, 0, LV_ARCLABEL_DIR_CLOCKWISE, ui_weather_open);
     pill_create(&s_pills[PILL_TIDE], &lv_font_montserrat_24, 90, 0, LV_ARCLABEL_DIR_COUNTER_CLOCKWISE, ui_tide_open);
     s_pills[PILL_TIDE].lbl2 = pill_label(&s_pills[PILL_TIDE], &lv_font_montserrat_24, 90, LV_ARCLABEL_DIR_COUNTER_CLOCKWISE);
     pill_create(&s_pills[PILL_STATUS], &lv_font_montserrat_24, 180, 0, LV_ARCLABEL_DIR_CLOCKWISE, status_tap);
     s_pills[PILL_STATUS].lbl2 = pill_label(&s_pills[PILL_STATUS], &lv_font_montserrat_24, 180, LV_ARCLABEL_DIR_CLOCKWISE);
     // Zoom on the right edge: + above the current radius, - below.
-    pill_create(&s_pills[PILL_ZOOM_IN], &lv_font_montserrat_28, -21, 9, LV_ARCLABEL_DIR_CLOCKWISE, zoom_in);
+    float zoom_btn = UI_ROUND ? 9 : BAR_ZOOM_BTN_PX;
+    pill_create(&s_pills[PILL_ZOOM_IN], &lv_font_montserrat_28, -21, zoom_btn, LV_ARCLABEL_DIR_CLOCKWISE, zoom_in);
     pill_create(&s_pills[PILL_ZOOM], &lv_font_montserrat_24, 0, 0, LV_ARCLABEL_DIR_CLOCKWISE, NULL);
-    pill_create(&s_pills[PILL_ZOOM_OUT], &lv_font_montserrat_28, 21, 9, LV_ARCLABEL_DIR_CLOCKWISE, zoom_out);
+    pill_create(&s_pills[PILL_ZOOM_OUT], &lv_font_montserrat_28, 21, zoom_btn, LV_ARCLABEL_DIR_CLOCKWISE, zoom_out);
     pill_set_text(&s_pills[PILL_ZOOM_IN], LV_SYMBOL_PLUS);
     pill_set_text(&s_pills[PILL_ZOOM_OUT], LV_SYMBOL_MINUS);
 
@@ -2255,6 +2415,17 @@ lv_obj_t *ui_map_create(void)
     lv_timer_create(tile_poll_cb, TILE_POLL_MS, NULL);
     return s_scr;
 }
+
+#ifdef UI_PREVIEW
+// For the host preview's taps: the middle of pill i, in PILL_ order (time,
+// tide, status, +, zoom, -).
+lv_point_t ui_map_preview_pill(int i)
+{
+    const pill_t *p = &s_pills[i];
+    lv_point_precise_t c = pill_point(p, p->center);
+    return (lv_point_t){(int32_t)lroundf(c.x), (int32_t)lroundf(c.y)};
+}
+#endif
 
 void ui_map_set_filter(const vessel_filter_t *f)
 {

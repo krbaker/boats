@@ -82,7 +82,7 @@ static void hold_timer_cb(lv_timer_t *t)
         ui_show_netinfo();
     } else if (held >= HOLD_SHOW_MS && lv_screen_active() != s_net_scr) {
         lv_obj_set_hidden(s_hold_arc, false);
-        lv_obj_set_pos(s_hold_arc, LV_CLAMP(0, start_pt.x - 80, UI_SIZE - 160), LV_CLAMP(0, start_pt.y - 80, UI_SIZE - 160));
+        lv_obj_set_pos(s_hold_arc, LV_CLAMP(0, start_pt.x - 80, UI_W - 160), LV_CLAMP(0, start_pt.y - 80, UI_H - 160));
         lv_arc_set_value(s_hold_arc, (held - HOLD_SHOW_MS) * 100 / (HOLD_TRIGGER_MS - HOLD_SHOW_MS));
         lv_label_set_text_fmt(s_hold_label, "%lu", (unsigned long)((HOLD_TRIGGER_MS - held + 999) / 1000));
     }
@@ -136,7 +136,7 @@ void ui_updating_begin(void)
     bsp_display_lock(0);
     s_updating = lv_obj_create(lv_layer_top());
     lv_obj_remove_style_all(s_updating);
-    lv_obj_set_size(s_updating, UI_SIZE, UI_SIZE);
+    lv_obj_set_size(s_updating, UI_W, UI_H);
     lv_obj_set_style_bg_color(s_updating, UI_COLOR_BG, 0);
     lv_obj_set_style_bg_opa(s_updating, LV_OPA_COVER, 0);
     lv_obj_t *lbl = lv_label_create(s_updating);
@@ -188,8 +188,8 @@ lv_obj_t *ui_overlay_create(lv_obj_t *parent, lv_event_cb_t close_cb)
 {
     lv_obj_t *o = lv_obj_create(parent);
     lv_obj_remove_style_all(o);
-    lv_obj_set_size(o, UI_SIZE, UI_SIZE);
-    lv_obj_set_style_radius(o, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_size(o, UI_W, UI_H);
+    lv_obj_set_style_radius(o, UI_ROUND ? LV_RADIUS_CIRCLE : 0, 0);
     lv_obj_set_style_bg_color(o, UI_COLOR_BG, 0);
     lv_obj_set_style_bg_opa(o, LV_OPA_90, 0);
     lv_obj_set_style_text_font(o, &lv_font_montserrat_20, 0);

@@ -655,7 +655,7 @@ void adsb_get_status(adsb_status_t *out)
 
 const char *adsb_state_str(adsb_state_t st) { return st == ADSB_OK ? "connected" : "off"; }
 
-static uint16_t s_fb[UI_SIZE * UI_SIZE];
+static uint16_t s_fb[UI_W * UI_H];
 
 static uint32_t tick_ms(void)
 {
@@ -683,7 +683,7 @@ static void snap(const char *name)
     char path[64];
     snprintf(path, sizeof(path), "%s.raw", name);
     FILE *f = fopen(path, "wb");
-    fwrite(s_fb, 2, UI_SIZE * UI_SIZE, f);
+    fwrite(s_fb, 2, UI_W * UI_H, f);
     fclose(f);
 }
 
@@ -708,11 +708,13 @@ static void drag(int32_t x0, int32_t y0, int32_t x1, int32_t y1)
     run_ms(80);
 }
 
-// Point on a pill at the given angle (0 = 3 o'clock, clockwise).
-static void tap_edge(float deg)
+// The middle of a pill: around the rim of the round screens, in the bar on the rectangle.
+enum { PILL_TIME, PILL_TIDE, PILL_STATUS, PILL_ZOOM_IN, PILL_ZOOM, PILL_ZOOM_OUT }; // ui_map.c's order
+lv_point_t ui_map_preview_pill(int i);
+static void tap_pill(int i)
 {
-    const float r = UI_CENTER - 28; // on the bubbles at the rim
-    tap((int32_t)(UI_CENTER + r * cosf(deg * (float)M_PI / 180)), (int32_t)(UI_CENTER + r * sinf(deg * (float)M_PI / 180)));
+    lv_point_t p = ui_map_preview_pill(i);
+    tap(p.x, p.y);
 }
 
 static lv_obj_t *find_class(lv_obj_t *root, const lv_obj_class_t *cls)
@@ -730,7 +732,7 @@ static void hide_overlays(lv_obj_t *scr)
     // Overlays are the round full-screen children with a close button; hide any open ones.
     for (uint32_t i = 0; i < lv_obj_get_child_count(scr); i++) {
         lv_obj_t *c = lv_obj_get_child(scr, i);
-        if (lv_obj_get_width(c) == UI_SIZE && lv_obj_get_child_count(c) >= 2 && lv_obj_get_style_bg_opa(c, 0) == LV_OPA_90)
+        if (lv_obj_get_width(c) == UI_W && lv_obj_get_child_count(c) >= 2 && lv_obj_get_style_bg_opa(c, 0) == LV_OPA_90)
             lv_obj_set_hidden(c, true);
     }
 }
@@ -745,7 +747,7 @@ int main(int argc, char **argv)
 
     lv_init();
     lv_tick_set_cb(tick_ms);
-    lv_display_t *disp = lv_display_create(UI_SIZE, UI_SIZE);
+    lv_display_t *disp = lv_display_create(UI_W, UI_H);
     lv_display_set_color_format(disp, LV_COLOR_FORMAT_RGB565);
     lv_display_set_buffers(disp, s_fb, NULL, sizeof(s_fb), LV_DISPLAY_RENDER_MODE_DIRECT);
     lv_display_set_flush_cb(disp, flush_cb);
@@ -760,42 +762,42 @@ int main(int argc, char **argv)
     ui_map_on_show();
     run_ms(1300); // let the 1 s refresh timer fill in the border text
     snap("alert_popup"); // the advisory is new: it pops up over the map
-    tap(UI_CENTER + UI_PX(520) / 2 - 8 - 26, UI_PX(150) + 8 + 26); // its X
+    tap(UI_CX + UI_PX(520) / 2 - 8 - 26, UI_PX(150) + 8 + 26); // its X
     snap("map");
 
     // Zoom in twice with the "+" pill, then drag the chart up and to the left.
-    tap_edge(-21);
-    tap_edge(-21);
+    tap_pill(PILL_ZOOM_IN);
+    tap_pill(PILL_ZOOM_IN);
     snap("map_zoomed");
     drag(500, 500, 250, 300);
     snap("map_panned");
-    tap_edge(21);  // zoom back out
-    tap_edge(21);
+    tap_pill(PILL_ZOOM_OUT);  // zoom back out
+    tap_pill(PILL_ZOOM_OUT);
 
-    tap_edge(180); // vessel count -> Vessels overlay
+    tap_pill(PILL_STATUS); // vessel count -> Vessels overlay
     snap("vessels");
     lv_tabview_set_active(find_class(scr, &lv_tabview_class), 1, LV_ANIM_OFF);
     lv_obj_send_event(find_class(scr, &lv_tabview_class), LV_EVENT_VALUE_CHANGED, NULL);
     snap("receiver");
-    drag(UI_CENTER, UI_PX(640), UI_CENTER, UI_PX(260)); // down to the message types
+    drag(UI_CX, UI_PX(640), UI_CX, UI_PX(260)); // down to the message types
     run_ms(600);
     snap("receiver_types");
     lv_tabview_set_active(find_class(scr, &lv_tabview_class), 2, LV_ANIM_OFF);
     snap("options");
     hide_overlays(scr);
 
-    tap_edge(90);  // tide
+    tap_pill(PILL_TIDE);  // tide
     snap("tide");
     hide_overlays(scr);
 
-    tap_edge(270); // the time -> weather overlay
+    tap_pill(PILL_TIME); // the time -> weather overlay
     snap("weather_forecast");
     lv_obj_t *wtabs = NULL;
     for (uint32_t i = 0; i < lv_obj_get_child_count(scr) && !wtabs; i++) {
         lv_obj_t *c = lv_obj_get_child(scr, i);
-        if (!lv_obj_is_hidden(c) && lv_obj_get_width(c) == UI_SIZE) wtabs = find_class(c, &lv_tabview_class);
+        if (!lv_obj_is_hidden(c) && lv_obj_get_width(c) == UI_W) wtabs = find_class(c, &lv_tabview_class);
     }
-    tap(UI_CENTER, UI_PX(250)); // the advisory box: expand it
+    tap(UI_CX, UI_PX(250)); // the advisory box: expand it
     snap("weather_alert_open");
     lv_tabview_set_active(wtabs, 1, LV_ANIM_OFF);
     snap("weather_waves");
@@ -810,14 +812,14 @@ int main(int argc, char **argv)
     snap("map_filtered");
 
     // Zoomed all the way out.
-    for (int i = 0; i < 6; i++) tap_edge(21);
+    for (int i = 0; i < 6; i++) tap_pill(PILL_ZOOM_OUT);
     snap("map_widest");
 
     // Weather on the map in other conditions (the 1 s refresh picks them up).
     s_cfg.filter = (vessel_filter_t){.mode = FILTER_HIDE_LABEL, .order = ORDER_SIZE, .include_unknown = true,
                                      .label_name = true, .label_speed = true};
     ui_map_set_filter(&s_cfg.filter);
-    for (int i = 0; i < 4; i++) tap_edge(-21);
+    for (int i = 0; i < 4; i++) tap_pill(PILL_ZOOM_IN);
     set_weather(1);
     run_ms(1100);
     snap("map_weather_rain");
@@ -850,7 +852,7 @@ int main(int argc, char **argv)
     ui_map_on_show();
     run_ms(1100);
     snap("map_sart");
-    tap_edge(180); // vessel count -> Vessels overlay
+    tap_pill(PILL_STATUS); // vessel count -> Vessels overlay
     lv_obj_t *vtabs = find_class(scr, &lv_tabview_class);
     lv_tabview_set_active(vtabs, 3, LV_ANIM_OFF);
     lv_obj_send_event(vtabs, LV_EVENT_VALUE_CHANGED, NULL);
@@ -876,13 +878,13 @@ int main(int argc, char **argv)
     s_cfg.adsb_range_nm = 10;
     lv_screen_load(scr);
     ui_map_on_show();
-    tap_edge(21);  // out to 2 nm
-    tap_edge(21);
+    tap_pill(PILL_ZOOM_OUT);  // out to 2 nm
+    tap_pill(PILL_ZOOM_OUT);
     run_ms(1100);
     snap("map_aircraft");
-    tap_edge(180);
+    tap_pill(PILL_STATUS);
     snap("status_chooser");
-    tap(UI_CENTER, UI_CENTER + 44); // "Aircraft", the lower button
+    tap(UI_CX, UI_CY + 44); // "Aircraft", the lower button
     snap("aircraft_list");
     hide_overlays(scr);
     lv_obj_t *acs = ui_aircraft_detail_create(); // (ui_start makes it on the display)

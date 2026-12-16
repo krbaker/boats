@@ -26,7 +26,7 @@ static const char *const k_row_names[ROW_COUNT] = {
 
 #define TOP         UI_PX(162)
 #define ROW_H       UI_PX(34)
-#define VALUE_X     UI_PX(400)
+#define VALUE_X     (UI_X0 + UI_PX(400))
 
 static lv_obj_t *s_scr, *s_title, *s_swatch, *s_values[ROW_COUNT], *s_flag;
 static uint32_t s_mmsi;
@@ -173,7 +173,7 @@ lv_obj_t *ui_detail_create(void)
         lv_obj_set_style_text_align(k, LV_TEXT_ALIGN_RIGHT, 0);
         lv_obj_set_style_text_font(k, &lv_font_montserrat_20, 0);
         lv_obj_set_style_text_color(k, UI_COLOR_MUTED, 0);
-        lv_obj_set_pos(k, UI_PX(160), top + i * row_h);
+        lv_obj_set_pos(k, UI_X0 + UI_PX(160), top + i * row_h);
 
         s_values[i] = lv_label_create(s_scr);
         lv_label_set_text(s_values[i], "");

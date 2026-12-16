@@ -38,6 +38,14 @@ menu "AIS Display"
         default "headless" if AIS_BOARD_HEADLESS
         default "display"
 
+    # The screen's Waveshare BSP (main/idf_component.yml's rules test it):
+    # "lcd_xc" for the round 3.4C and 4C, "lcd_x" for the 10.1", "none".
+    config AIS_BSP
+        string
+        default "lcd_xc" if AIS_BOARD_LCD34C || AIS_BOARD_LCD4C
+        default "lcd_x" if AIS_BOARD_LCD10
+        default "none"
+
     config AIS_HAS_DISPLAY
         bool
         default y if !AIS_BOARD_HEADLESS
@@ -59,6 +67,8 @@ menu "AIS Display"
             be mounted with its USB-C ports along the bottom edge and the cable
             hanging down. The printed case in enclosure/ is designed for this.
             Turn it off if the USB-C ports are along the top.
+            On the 10.1", it picks which of the two landscape ways round the
+            picture goes.
 
     config AIS_SDR_PROBE
         bool "RTL-SDR USB test (temporary)"

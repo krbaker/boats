@@ -12,16 +12,29 @@
 #include "settings.h"
 #include "vessel_db.h"
 
-// The screen: round, UI_SIZE px across (BOARDS_PLAN.md). The host preview
-// sets UI_SIZE itself to render other sizes.
-#ifndef UI_SIZE
-#if CONFIG_AIS_BOARD_LCD4C
-#define UI_SIZE     720
+// The screen, UI_W x UI_H px (BOARDS_PLAN.md): round when they're equal (the
+// 3.4C and 4C), else the 10.1" landscape rectangle. The host preview sets
+// UI_W and UI_H itself to render other sizes.
+#ifndef UI_W
+#if CONFIG_AIS_BOARD_LCD10
+#define UI_W        1280
+#define UI_H        800
+#elif CONFIG_AIS_BOARD_LCD4C
+#define UI_W        720
+#define UI_H        720
 #else
-#define UI_SIZE     800
+#define UI_W        800
+#define UI_H        800
 #endif
 #endif
-#define UI_CENTER   (UI_SIZE / 2)
+#define UI_ROUND    (UI_W == UI_H)
+#define UI_CX       (UI_W / 2)
+#define UI_CY       (UI_H / 2)
+// The shorter side: what the round screens' layouts are scaled to. On the
+// rectangle, a box laid out for the round screen is centred in a square this
+// size, which starts UI_X0 px from the left.
+#define UI_SIZE     (UI_W < UI_H ? UI_W : UI_H)
+#define UI_X0       ((UI_W - UI_SIZE) / 2)
 
 // A length laid out for the 3.4C's 800 px screen, scaled to this one. Fonts,
 // icons and minimum tap sizes aren't scaled: a smaller screen with as many
@@ -102,7 +115,7 @@ void ui_settings_refresh(void);
 
 // Shared widgets
 lv_obj_t *ui_round_button(lv_obj_t *parent, const char *text, int32_t w, int32_t h);
-// Hidden full-screen round panel with a close button at the top.
+// Hidden full-screen panel (round on the round screens) with a close button at the top.
 lv_obj_t *ui_overlay_create(lv_obj_t *parent, lv_event_cb_t close_cb);
 lv_color_t ui_ship_color(uint8_t ship_type);
 void ui_format_time(time_t t, char *buf, size_t len, bool seconds);

@@ -1,3 +1,6 @@
 # Waveshare ESP32-P4-WIFI6-Touch-LCD-10.1: 1280x800 landscape. (./build.sh lcd10)
-# Its BSP and panel settings come with BOARDS_PLAN.md step 5.
+# Its BSP (waveshare/esp32_p4_wifi6_touch_lcd_x) drives the panel in its own
+# 800x1280 portrait; the LVGL adapter turns the picture 90 degrees.
 CONFIG_AIS_BOARD_LCD10=y
+CONFIG_BSP_LCD_TYPE_800_1280_10_1_INCH=y
+# Chip v3.x, as on the 4C: ESP-IDF's default revision settings.

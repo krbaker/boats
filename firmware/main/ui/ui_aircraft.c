@@ -317,7 +317,7 @@ lv_obj_t *ui_aircraft_detail_create(void)
         lv_obj_set_style_text_align(k, LV_TEXT_ALIGN_RIGHT, 0);
         lv_obj_set_style_text_font(k, &lv_font_montserrat_20, 0);
         lv_obj_set_style_text_color(k, UI_COLOR_MUTED, 0);
-        lv_obj_set_pos(k, UI_PX(160), top + i * row_h);
+        lv_obj_set_pos(k, UI_X0 + UI_PX(160), top + i * row_h);
 
         s_values[i] = lv_label_create(s_scr);
         lv_label_set_text(s_values[i], "");
@@ -326,7 +326,7 @@ lv_obj_t *ui_aircraft_detail_create(void)
         lv_label_set_long_mode(s_values[i], LV_LABEL_LONG_MODE_DOTS);
         lv_obj_set_style_text_font(s_values[i], &lv_font_montserrat_20, 0);
         lv_obj_set_style_text_color(s_values[i], UI_COLOR_TEXT, 0);
-        lv_obj_set_pos(s_values[i], UI_PX(400), top + i * row_h);
+        lv_obj_set_pos(s_values[i], UI_X0 + UI_PX(400), top + i * row_h);
     }
 
     lv_obj_t *back = ui_round_button(s_scr, LV_SYMBOL_LEFT " Map", 160, 64);

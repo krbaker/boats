@@ -36,16 +36,15 @@
 
 static const char *TAG = "main";
 
-// Boards whose support is still to come (BOARDS_PLAN.md).
-#if CONFIG_AIS_BOARD_LCD10
-#error "The 10.1-inch board needs its BSP and the bottom-bar layout: BOARDS_PLAN.md steps 4-5"
-#endif
 // The panel the BSP drives has to be the board's.
 #if CONFIG_AIS_BOARD_LCD34C && !CONFIG_BSP_LCD_TYPE_800_800_3_4_INCH
 #error "lcd34c needs CONFIG_BSP_LCD_TYPE_800_800_3_4_INCH (sdkconfig.defaults.lcd34c)"
 #endif
 #if CONFIG_AIS_BOARD_LCD4C && !CONFIG_BSP_LCD_TYPE_720_720_4_INCH
 #error "lcd4c needs CONFIG_BSP_LCD_TYPE_720_720_4_INCH (sdkconfig.defaults.lcd4c)"
+#endif
+#if CONFIG_AIS_BOARD_LCD10 && !CONFIG_BSP_LCD_TYPE_800_1280_10_1_INCH
+#error "lcd10 needs CONFIG_BSP_LCD_TYPE_800_1280_10_1_INCH (sdkconfig.defaults.lcd10)"
 #endif
 
 // Why the last run ended, and if it crashed, what the core dump says.
@@ -82,22 +81,32 @@ void app_main(void)
     bool ap_requested = board_ap_requested(); // before anything can take long enough to end a quick series
 
 #if CONFIG_AIS_HAS_DISPLAY
-    // Upside down, the adapter rotates the picture as it goes to the panel but
-    // LVGL still works upright, so the touch points need the same 180 degree
-    // turn: mirrored in both x and y.
+    // The adapter rotates the picture as it goes to the panel, but the touch
+    // controller still reports the panel's own coordinates, so they need the
+    // same turn. The touch driver mirrors in the panel's axes, then swaps.
 #if CONFIG_AIS_DISPLAY_UPSIDE_DOWN
     const bool flip = true;
 #else
     const bool flip = false;
 #endif
+#if CONFIG_AIS_DISPLAY_ROUND
+    // Upside down: 180 degrees, mirrored in both x and y.
+    const esp_lv_adapter_rotation_t rotation = flip ? ESP_LV_ADAPTER_ROTATE_180 : ESP_LV_ADAPTER_ROTATE_0;
+    const bool swap = false, mirror_x = flip, mirror_y = flip;
+#else
+    // The 10.1": a portrait panel (800x1280) on its side. 90 degrees: the
+    // panel's x is down the screen and y runs right to left; upside down, 270.
+    const esp_lv_adapter_rotation_t rotation = flip ? ESP_LV_ADAPTER_ROTATE_270 : ESP_LV_ADAPTER_ROTATE_90;
+    const bool swap = true, mirror_x = !flip, mirror_y = flip;
+#endif
     bsp_display_cfg_t disp_cfg = {
         .lv_adapter_cfg = ESP_LV_ADAPTER_DEFAULT_CONFIG(),
-        .rotation = flip ? ESP_LV_ADAPTER_ROTATE_180 : ESP_LV_ADAPTER_ROTATE_0,
+        .rotation = rotation,
         .tear_avoid_mode = ESP_LV_ADAPTER_TEAR_AVOID_MODE_TRIPLE_PARTIAL,
         .touch_flags = {
-            .swap_xy = CONFIG_AIS_TOUCH_SWAP_XY,
-            .mirror_x = CONFIG_AIS_TOUCH_MIRROR_X ^ flip,
-            .mirror_y = CONFIG_AIS_TOUCH_MIRROR_Y ^ flip,
+            .swap_xy = CONFIG_AIS_TOUCH_SWAP_XY ^ swap,
+            .mirror_x = CONFIG_AIS_TOUCH_MIRROR_X ^ mirror_x,
+            .mirror_y = CONFIG_AIS_TOUCH_MIRROR_Y ^ mirror_y,
         },
     };
     disp_cfg.lv_adapter_cfg.task_core_id = 0;
