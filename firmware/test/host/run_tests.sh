@@ -28,7 +28,8 @@ build/test_vessel_cache build/vessel_cache
 # Retransmit: the real main/net/ais_fwd.c on FreeRTOS stand-ins, against local
 # UDP and TCP listeners (about 15 s: it waits out the TCP reconnect back-off).
 $CC $CFLAGS -D_DEFAULT_SOURCE -Wno-unused-parameter -Ifwd_stubs -I../../main/config -I../../main/net \
-    -o build/test_ais_fwd test_ais_fwd.c ../../main/net/ais_fwd.c -pthread
+    -o build/test_ais_fwd test_ais_fwd.c ../../main/net/ais_fwd.c \
+    ../../main/net/ws_proto.c -DWS_PING_US=1000000LL -pthread
 build/test_ais_fwd 2>/dev/null
 python3 roundtrip.py
 

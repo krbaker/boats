@@ -106,28 +106,29 @@ bad:
     return false;
 }
 
-static bool parse_srv(const cJSON *o, settings_t *s, char *msg, size_t cap)
+// The TCP or WebSocket server (name, for messages); usual: its default port.
+static bool parse_srv(const cJSON *o, const char *name, int usual, bool *enabled, uint16_t *port, char *msg, size_t cap)
 {
     cJSON *v;
     if (!cJSON_IsObject(o)) goto bad;
     if ((v = cJSON_GetObjectItem(o, "enabled"))) {
         if (!cJSON_IsBool(v)) goto bad;
-        s->srv_enabled = cJSON_IsTrue(v);
+        *enabled = cJSON_IsTrue(v);
     }
     if ((v = cJSON_GetObjectItem(o, "port"))) {
         if (!cJSON_IsNumber(v) || v->valueint < 1 || v->valueint > 65535) {
-            snprintf(msg, cap, "TCP server: the port must be 1-65535");
+            snprintf(msg, cap, "%s: the port must be 1-65535", name);
             return false;
         }
         if (v->valueint == 80) {
-            snprintf(msg, cap, "TCP server: port 80 is this web page; use another (10110 is usual)");
+            snprintf(msg, cap, "%s: port 80 is this web page; use another (%d is usual)", name, usual);
             return false;
         }
-        s->srv_port = v->valueint;
+        *port = v->valueint;
     }
     return true;
 bad:
-    snprintf(msg, cap, "invalid TCP server settings");
+    snprintf(msg, cap, "invalid %s settings", name);
     return false;
 }
 
@@ -226,6 +227,9 @@ cJSON *settings_to_json(const settings_t *s)
     cJSON *sj = cJSON_AddObjectToObject(o, "nmea_server");
     cJSON_AddBoolToObject(sj, "enabled", s->srv_enabled);
     cJSON_AddNumberToObject(sj, "port", s->srv_port);
+    cJSON *wj = cJSON_AddObjectToObject(o, "ws_server");
+    cJSON_AddBoolToObject(wj, "enabled", s->ws_enabled);
+    cJSON_AddNumberToObject(wj, "port", s->ws_port);
     cJSON *f = cJSON_AddObjectToObject(o, "filter");
     cJSON_AddNumberToObject(f, "min_len_ft", s->filter.min_len_ft);
     cJSON_AddNumberToObject(f, "min_speed_kn", s->filter.min_speed_kn);
@@ -287,7 +291,12 @@ bool settings_from_json(const cJSON *o, settings_t *s, char *msg, size_t cap)
             }
         }
     }
-    if (!msg[0] && (v = cJSON_GetObjectItem(o, "nmea_server"))) parse_srv(v, s, msg, cap);
+    cJSON *tcp = cJSON_GetObjectItem(o, "nmea_server"), *ws = cJSON_GetObjectItem(o, "ws_server");
+    if (!msg[0] && tcp) parse_srv(tcp, "TCP server", SRV_PORT_DEFAULT, &s->srv_enabled, &s->srv_port, msg, cap);
+    if (!msg[0] && ws) parse_srv(ws, "WebSocket server", WS_PORT_DEFAULT, &s->ws_enabled, &s->ws_port, msg, cap);
+    if (!msg[0] && (tcp || ws) && s->srv_port == s->ws_port) {
+        snprintf(msg, cap, "the TCP and WebSocket servers need different ports");
+    }
     if (!msg[0] && (v = cJSON_GetObjectItem(o, "mdns_name"))) {
         if (!cJSON_IsString(v) || !valid_label(v->valuestring)) {
             snprintf(msg, cap, "the network name must be 1-31 letters, digits and hyphens (not at either end)");

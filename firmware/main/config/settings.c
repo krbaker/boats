@@ -55,6 +55,7 @@ static void defaults(settings_t *s)
     s->sdr_enabled = true;
     s->sdr_gain = SDR_GAIN_BEST;
     s->srv_port = SRV_PORT_DEFAULT;
+    s->ws_port = WS_PORT_DEFAULT;
     strcpy(s->mdns_name, MDNS_NAME_DEFAULT);
     s->adsb_range_nm = ADSB_RANGE_DEFAULT_NM;
     s->ts_enabled = true; // still needs a key from the web page
@@ -148,6 +149,8 @@ static esp_err_t nvs_save(const settings_t *in)
     set_fwd(h, in->fwd);
     nvs_set_u8(h, "srv_on", in->srv_enabled);
     nvs_set_u16(h, "srv_port", in->srv_port);
+    nvs_set_u8(h, "ws_on", in->ws_enabled);
+    nvs_set_u16(h, "ws_port", in->ws_port);
     nvs_set_str(h, "mdns_name", in->mdns_name);
     nvs_set_str(h, "wx_zone", in->wx_zone);
     nvs_set_str(h, "wx_buoy", in->wx_buoy);
@@ -344,6 +347,8 @@ esp_err_t settings_init(void)
         get_fwd(h, s_settings.fwd);
         if (nvs_get_u8(h, "srv_on", &u8) == ESP_OK) s_settings.srv_enabled = u8;
         nvs_get_u16(h, "srv_port", &s_settings.srv_port);
+        if (nvs_get_u8(h, "ws_on", &u8) == ESP_OK) s_settings.ws_enabled = u8;
+        nvs_get_u16(h, "ws_port", &s_settings.ws_port);
         get_str(h, "mdns_name", s_settings.mdns_name, sizeof(s_settings.mdns_name));
         get_str(h, "wx_zone", s_settings.wx_zone, sizeof(s_settings.wx_zone));
         get_str(h, "wx_buoy", s_settings.wx_buoy, sizeof(s_settings.wx_buoy));
@@ -404,6 +409,7 @@ esp_err_t settings_set(const settings_t *in)
         if (!fwd_equal(&old.fwd[i], &in->fwd[i])) bits |= SETTINGS_EV_FWD;
     }
     if (old.srv_enabled != in->srv_enabled || old.srv_port != in->srv_port) bits |= SETTINGS_EV_FWD;
+    if (old.ws_enabled != in->ws_enabled || old.ws_port != in->ws_port) bits |= SETTINGS_EV_FWD;
     if (strcmp(old.wx_zone, in->wx_zone) || strcmp(old.wx_buoy, in->wx_buoy) || strcmp(old.wx_obs, in->wx_obs) ||
         strcmp(old.wl_key, in->wl_key) ||
         old.wl_station != in->wl_station || old.wl_tx != in->wl_tx) {

@@ -8,6 +8,8 @@
 #include "mdns_adv.h"
 #include "nmea_client.h"
 #include "sdr_probe.h"
+#include "settings.h"
+#include "tailscale.h"
 #include "tide.h"
 #include "ui.h"
 #include "vessel_db.h"
@@ -19,8 +21,9 @@
 #define TABS_Y             (-16)   // offset of its centre from the screen's
 
 static lv_obj_t *s_scr, *s_tabs, *s_info, *s_ap_box, *s_ap_ssid, *s_ap_pass, *s_ap_url, *s_ap_btn, *s_ap_lbl;
-static lv_obj_t *s_pass_cap, *s_pass_btn;
+static lv_obj_t *s_pass_cap, *s_pass_btn, *s_ts_sw;
 static uint32_t s_pass_confirm_since; // 0 = not awaiting confirmation of a new AP password
+static uint32_t s_ts_refused;         // lv_tick a switch-on was refused (no auth key), 0 = none
 
 static void back_cb(lv_event_t *e)
 {
@@ -54,6 +57,33 @@ static void ap_cb(lv_event_t *e)
     wifi_mgr_ap(!w.ap_active);
 }
 
+static bool ts_key_saved(void)
+{
+    char key[TS_KEY_MAX];
+    settings_get_ts_key(key);
+    bool set = key[0] != '\0';
+    memset(key, 0, sizeof(key));
+    return set;
+}
+
+// Tailscale on or off. The auth key is pasted on the web page, so without one
+// the switch stays off.
+static void ts_cb(lv_event_t *e)
+{
+    lv_obj_t *sw = lv_event_get_target(e);
+    bool on = lv_obj_has_state(sw, LV_STATE_CHECKED);
+    if (on && !ts_key_saved()) {
+        lv_obj_remove_state(sw, LV_STATE_CHECKED);
+        s_ts_refused = lv_tick_get() | 1;
+        return;
+    }
+    s_ts_refused = 0;
+    settings_t cfg;
+    settings_get(&cfg);
+    cfg.ts_enabled = on;
+    settings_set(&cfg);
+}
+
 static const char *net_text(const wifi_mgr_status_t *w)
 {
     switch (w->net) {
@@ -75,7 +105,7 @@ static void refresh(void)
 
     if (s_pass_confirm_since && lv_tick_elaps(s_pass_confirm_since) > CONFIRM_TIMEOUT_MS) set_pass_confirm(false);
 
-    char buf[768];
+    char buf[896];
     int len = 0;
     char host[64];
     mdns_adv_hostname(host, sizeof(host));
@@ -92,6 +122,30 @@ static void refresh(void)
     } else {
         len += snprintf(buf + len, sizeof(buf) - len, "Wi-Fi: #f5b13f no network set up#\n");
     }
+
+    // Tailscale: its state (as on the web page), or why the switch won't turn on.
+    settings_t cfg;
+    settings_get(&cfg);
+    tailscale_status_t ts;
+    tailscale_get_status(&ts);
+    if (s_ts_refused && lv_tick_elaps(s_ts_refused) > CONFIRM_TIMEOUT_MS) s_ts_refused = 0;
+    if (s_ts_refused) {
+        len += snprintf(buf + len, sizeof(buf) - len, "Tailscale: #f2545b paste an auth key on the web page first#\n");
+    } else if (strcmp(ts.state, "off") != 0) {
+        const char *c = strcmp(ts.state, "connected") == 0 ? "3ccf7a"
+                        : (strstr(ts.state, "error") || strstr(ts.state, "failed") || strstr(ts.state, "login")) ? "f2545b"
+                                                                                                                 : "f5b13f";
+        if (ts.ip[0]) {
+            len += snprintf(buf + len, sizeof(buf) - len, "Tailscale: #%s %s#  #3fa7f5 %s#, %d peer%s\n", c, ts.state,
+                            ts.ip, ts.peers, ts.peers == 1 ? "" : "s");
+        } else {
+            len += snprintf(buf + len, sizeof(buf) - len, "Tailscale: #%s %s#\n", c, ts.state);
+        }
+    } else if (cfg.ts_enabled && !ts_key_saved()) {
+        len += snprintf(buf + len, sizeof(buf) - len, "Tailscale: #f5b13f no auth key (paste one on the web page)#\n");
+    }
+    bool ts_on = cfg.ts_enabled && !s_ts_refused;
+    if (lv_obj_has_state(s_ts_sw, LV_STATE_CHECKED) != ts_on) lv_obj_set_state(s_ts_sw, LV_STATE_CHECKED, ts_on);
 
     lv_obj_set_hidden(s_ap_box, !w.ap_active);
     if (w.ap_active) {
@@ -139,13 +193,17 @@ static void refresh(void)
         len += snprintf(buf + len, sizeof(buf) - len, "\nRetransmit: sending to %d of %d", sending, on);
         if (problem[0]) len += snprintf(buf + len, sizeof(buf) - len, "\n(%s)", problem);
     }
-    srv_status_t ss;
-    ais_fwd_get_server_status(&ss);
-    if (ss.state == FWD_STATE_SENDING) {
-        len += snprintf(buf + len, sizeof(buf) - len, "\nTCP server: port %u, %d client%s", ss.port, ss.nclients,
-                        ss.nclients == 1 ? "" : "s");
-    } else if (ss.state != FWD_STATE_OFF) {
-        len += snprintf(buf + len, sizeof(buf) - len, "\nTCP server: %s", ss.error[0] ? ss.error : ais_fwd_server_state_str(ss.state));
+    for (int i = 0; i < SRV_COUNT; i++) {
+        const char *name = i == SRV_WS ? "WebSocket" : "TCP";
+        srv_status_t ss;
+        ais_fwd_get_server_status(i, &ss);
+        if (ss.state == FWD_STATE_SENDING) {
+            len += snprintf(buf + len, sizeof(buf) - len, "\n%s server: port %u, %d client%s", name, ss.port, ss.nclients,
+                            ss.nclients == 1 ? "" : "s");
+        } else if (ss.state != FWD_STATE_OFF) {
+            len += snprintf(buf + len, sizeof(buf) - len, "\n%s server: %s", name,
+                            ss.error[0] ? ss.error : ais_fwd_server_state_str(ss.state));
+        }
     }
     if (t.station[0]) {
         len += snprintf(buf + len, sizeof(buf) - len, "\nTide station: %s %s", t.station, t.station_name);
@@ -234,6 +292,22 @@ lv_obj_t *ui_netinfo_create(void)
     lv_label_set_recolor(s_info, true);
     lv_obj_set_style_text_line_space(s_info, 6, 0);
 
+    // Tailscale on/off, as wide as the AP button below it.
+    lv_obj_t *ts_row = lv_obj_create(tab);
+    lv_obj_remove_style_all(ts_row);
+    lv_obj_set_size(ts_row, 320, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(ts_row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(ts_row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_t *ts_lbl = lv_label_create(ts_row);
+    lv_label_set_text(ts_lbl, "Tailscale");
+    lv_obj_set_style_text_font(ts_lbl, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_color(ts_lbl, UI_COLOR_TEXT, 0);
+    s_ts_sw = lv_switch_create(ts_row);
+    lv_obj_set_size(s_ts_sw, 70, 38);
+    lv_obj_set_style_bg_color(s_ts_sw, UI_COLOR_PANEL, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(s_ts_sw, UI_COLOR_ACCENT, LV_PART_INDICATOR | LV_STATE_CHECKED);
+    lv_obj_add_event_cb(s_ts_sw, ts_cb, LV_EVENT_VALUE_CHANGED, NULL);
+
     s_ap_btn = ui_round_button(tab, "", 320, 64);
     s_ap_lbl = lv_obj_get_child(s_ap_btn, 0);
     lv_obj_set_style_text_font(s_ap_lbl, &lv_font_montserrat_20, 0);
@@ -261,6 +335,7 @@ lv_obj_t *ui_netinfo_create(void)
 void ui_netinfo_on_show(void)
 {
     set_pass_confirm(false);
+    s_ts_refused = 0;
     refresh();
     ui_settings_refresh();
 }

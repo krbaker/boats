@@ -11,6 +11,7 @@ set(srcs
     "net/cp_update.c"
     "net/fw_update.c"
     "net/ais_fwd.c"
+    "net/ws_proto.c"
     "net/mdns_adv.c"
     "net/tailscale.c"
     "ais/vessel_db.c"

@@ -569,10 +569,11 @@ void ais_fwd_get_status(int dest, fwd_status_t *out)
     out->state = dest == 0 ? FWD_STATE_SENDING : FWD_STATE_OFF;
 }
 const char *ais_fwd_state_str(fwd_state_t st) { return st == FWD_STATE_SENDING ? "sending" : "off"; }
-void ais_fwd_get_server_status(srv_status_t *out)
+void ais_fwd_get_server_status(srv_id_t srv, srv_status_t *out)
 {
     memset(out, 0, sizeof(*out));
-    *out = (srv_status_t){.state = FWD_STATE_SENDING, .port = SRV_PORT_DEFAULT, .nclients = 2};
+    *out = (srv_status_t){.state = FWD_STATE_SENDING, .port = srv == SRV_WS ? WS_PORT_DEFAULT : SRV_PORT_DEFAULT,
+                          .nclients = srv == SRV_WS ? 1 : 2};
 }
 const char *ais_fwd_server_state_str(fwd_state_t st) { return st == FWD_STATE_SENDING ? "listening" : "off"; }
 void mdns_adv_hostname(char *out, size_t cap) { snprintf(out, cap, "ais"); }

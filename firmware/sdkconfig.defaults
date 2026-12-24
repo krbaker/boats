@@ -51,11 +51,11 @@ CONFIG_ESP_HOSTED_HOST_RESET_GPIO=54
 # the SDIO receive staging is sized from what the C6 advertises: 2 slots of
 # 14 x 1536 B, ~43 KB, which would otherwise come out of internal RAM.
 CONFIG_EH_HOST_PORT_DMA_PREFER_SPIRAM=y
-# 32: the web server, the AIS feed, five retransmit destinations, and the TCP
-# server's listener and four clients, with room for the HTTPS fetches and
+# 37: the web server, the AIS feed, five retransmit destinations, and the TCP
+# and WebSocket servers' listeners and four clients each, with room for the HTTPS fetches and
 # Tailscale (MicroLink: control plane, DERP relay, WireGuard/DISCO and STUN).
-CONFIG_LWIP_MAX_SOCKETS=32
-CONFIG_LWIP_MAX_ACTIVE_TCP=24
+CONFIG_LWIP_MAX_SOCKETS=37
+CONFIG_LWIP_MAX_ACTIVE_TCP=28
 
 # --- mDNS (<name>.local) ---
 # Its task and memory in PSRAM: internal RAM is what runs short.

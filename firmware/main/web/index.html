@@ -321,6 +321,20 @@
       <button onclick="saveFwd('srv_msg')">Save</button>
       <div class="msg" id="srv_msg"></div>
     </section>
+
+    <section>
+      <h2>WebSocket server</h2>
+      <label class="check"><input id="ws_enabled" type="checkbox"> Serve decoded sentences over WebSocket</label>
+      <div class="hint">Serves the same sentences to up to four WebSocket clients, such as the TV app: set its AIS
+        server to <code>ws://<span class="srv_host"></span>:<span class="ws_port_show">8080</span>/</code>.</div>
+      <div class="row">
+        <div style="flex:0 1 120px"><label for="ws_port">Port</label>
+          <input id="ws_port" type="number" min="1" max="65535"></div>
+      </div>
+      <div class="hint" id="ws_status"></div>
+      <button onclick="saveFwd('ws_msg')">Save</button>
+      <div class="msg" id="ws_msg"></div>
+    </section>
   </div>
 
   <!-- ===================== Display (Position & Time on a headless board) ===================== -->
@@ -560,10 +574,11 @@ function showConfig(c) {
   if ("sdr_gain" in c && document.activeElement !== $("sdr_gain")) $("sdr_gain").value = String(c.sdr_gain);
   if ("sdr_ppm" in c && document.activeElement !== $("sdr_ppm")) $("sdr_ppm").value = c.sdr_ppm;
   if (c.retransmit) showFwd(c.retransmit);
-  if (c.nmea_server) {
-    if (document.activeElement !== $("srv_enabled")) $("srv_enabled").checked = c.nmea_server.enabled;
-    if (document.activeElement !== $("srv_port")) $("srv_port").value = c.nmea_server.port;
-    document.querySelectorAll(".srv_port_show").forEach(e => e.textContent = c.nmea_server.port);
+  for (const [id, s] of [["srv", c.nmea_server], ["ws", c.ws_server]]) {
+    if (!s) continue;
+    if (document.activeElement !== $(`${id}_enabled`)) $(`${id}_enabled`).checked = s.enabled;
+    if (document.activeElement !== $(`${id}_port`)) $(`${id}_port`).value = s.port;
+    document.querySelectorAll(`.${id}_port_show`).forEach(e => e.textContent = s.port);
   }
   if ("wl_key" in c) showWlChoice(c);
   if (document.activeElement !== $("ts_key")) $("ts_key").placeholder = c.ts_key_set ? "saved" : "tskey-auth-…";
@@ -682,8 +697,8 @@ function showFwdStatus(list) {
   });
 }
 
-function showSrvStatus(s) {
-  const el = $("srv_status");
+function showSrvStatus(id, s) {
+  const el = $(id);
   if (!s || s.state === "off") { el.textContent = ""; return; }
   let t = s.state;
   if (s.state === "listening") {
@@ -698,11 +713,12 @@ function showSrvStatus(s) {
   el.className = "hint " + (s.state === "listening" ? "ok" : s.state === "error" ? "bad" : "warn");
 }
 
-// Retransmit and the TCP server are saved together (one config object); msgId: the
+// Retransmit and the TCP and WebSocket servers are saved together (one config object); msgId: the
 // section whose Save was pressed.
 function saveFwd(msgId) {
-  const port = parseInt($("srv_port").value, 10);
+  const port = parseInt($("srv_port").value, 10), wsPort = parseInt($("ws_port").value, 10);
   if (!(port >= 1 && port <= 65535)) return setMsg(msgId, "TCP server: the port must be 1-65535.", "bad");
+  if (!(wsPort >= 1 && wsPort <= 65535)) return setMsg(msgId, "WebSocket server: the port must be 1-65535.", "bad");
   const list = [];
   for (let i = 0; i < FWD_N; i++) {
     const d = { enabled: $(`fwd${i}_enabled`).checked, proto: $(`fwd${i}_proto`).value,
@@ -710,7 +726,8 @@ function saveFwd(msgId) {
     if (d.enabled && (!d.host || !d.port)) return setMsg(msgId, `Destination ${i + 1}: enter an address and port before turning it on.`, "bad");
     list.push(d);
   }
-  postConfig({ retransmit: list, nmea_server: { enabled: $("srv_enabled").checked, port } }, msgId);
+  postConfig({ retransmit: list, nmea_server: { enabled: $("srv_enabled").checked, port },
+               ws_server: { enabled: $("ws_enabled").checked, port: wsPort } }, msgId);
 }
 
 // WeatherLink station choice: "<station id>:<transmitter>" in the picker.
@@ -1141,12 +1158,14 @@ function showIcons(s) {
       `SDR: ${r.state}` + (present ? (last >= 0 ? `, last packet ${ago(last)}` : ", no packets yet") : ""), ICON.sdr);
   }
   h += '<span class="sep"></span>';
-  // TCP server: green with a client connected.
-  const sv = s.nmea_server;
-  if (sv) h += icon("tx", sv.state === "off" ? "off" : sv.clients && sv.clients.length ? "ok" : "",
-    sv.state === "off" ? "TCP server: off" : sv.state === "listening" ?
-      `TCP server: port ${sv.port}, ${sv.clients.length} client${sv.clients.length === 1 ? "" : "s"}` : `TCP server: ${sv.error || sv.state}`,
-    ICON.server);
+  // TCP and WebSocket servers: green with a client connected. The same icon, the WebSocket one tagged WS.
+  for (const [name, sv, tag] of [["TCP server", s.nmea_server, ""], ["WebSocket server", s.ws_server, '<span class="ap">WS</span>']]) {
+    if (!sv) continue;
+    const n = sv.clients ? sv.clients.length : 0;
+    h += icon("tx", sv.state === "off" ? "off" : n ? "ok" : "",
+      `${name}: ` + (sv.state === "off" ? "off" : sv.state === "listening" ?
+        `port ${sv.port}, ${n} client${n === 1 ? "" : "s"}` : sv.error || sv.state), ICON.server, tag);
+  }
   // Retransmit slots: green once sending, grey while it can't.
   (s.retransmit || []).forEach((d, i) => {
     const host = cfg.retransmit && cfg.retransmit[i] ? `${cfg.retransmit[i].host}:${cfg.retransmit[i].port}` : "";
@@ -1803,7 +1822,8 @@ async function pollStatus() {
     showIcons(s);
     showSdr(s.sdr, s.receivers);
     showFwdStatus(s.retransmit);
-    showSrvStatus(s.nmea_server);
+    showSrvStatus("srv_status", s.nmea_server);
+    showSrvStatus("ws_status", s.ws_server);
     showFirmware(s.firmware);
 
     if (wifiPending && w.test !== "testing") {

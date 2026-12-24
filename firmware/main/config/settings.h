@@ -36,6 +36,7 @@ typedef struct {
 } fwd_dest_t;
 
 #define SRV_PORT_DEFAULT 10110   // the usual port for NMEA 0183 over TCP
+#define WS_PORT_DEFAULT  8080
 
 typedef struct {
     char ais_host[64];
@@ -58,6 +59,8 @@ typedef struct {
     fwd_dest_t fwd[FWD_DEST_MAX];
     bool srv_enabled;        // serve the dongle's sentences to TCP clients (BOARDS_PLAN.md)
     uint16_t srv_port;
+    bool ws_enabled;         // ...and to WebSocket clients (the TV app, tvapp/)
+    uint16_t ws_port;
     char mdns_name[32];      // advertised as <name>.local, and the DHCP host name
     // Weather (WEATHER_PLAN.md). Empty / 0 = not used.
     char wx_zone[8];         // NOAA marine forecast zone, e.g. "PZZ135"

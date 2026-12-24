@@ -303,6 +303,31 @@ static void add_weather(cJSON *root)
     free(w);
 }
 
+// The TCP or WebSocket server's status.
+static void add_server(cJSON *o, const char *key, srv_id_t srv)
+{
+    srv_status_t ss;
+    ais_fwd_get_server_status(srv, &ss);
+    cJSON *nsj = cJSON_AddObjectToObject(o, key);
+    cJSON_AddStringToObject(nsj, "state", ais_fwd_server_state_str(ss.state));
+    cJSON_AddNumberToObject(nsj, "port", ss.port);
+    cJSON_AddNumberToObject(nsj, "sent", ss.sent);
+    cJSON_AddNumberToObject(nsj, "sent_per_min", ss.sent_last_min);
+    cJSON_AddNumberToObject(nsj, "dropped", ss.dropped);
+    cJSON_AddNumberToObject(nsj, "refused", ss.refused);
+    cJSON_AddStringToObject(nsj, "error", ss.error);
+    cJSON *cl = cJSON_AddArrayToObject(nsj, "clients");
+    for (int i = 0; i < SRV_CLIENTS_MAX; i++) {
+        if (!ss.client[i].connected_us) continue;
+        cJSON *c = cJSON_CreateObject();
+        cJSON_AddStringToObject(c, "addr", ss.client[i].addr);
+        cJSON_AddNumberToObject(c, "connected_s", (esp_timer_get_time() - ss.client[i].connected_us) / 1000000);
+        cJSON_AddNumberToObject(c, "sent", ss.client[i].sent);
+        cJSON_AddNumberToObject(c, "dropped", ss.client[i].dropped);
+        cJSON_AddItemToArray(cl, c);
+    }
+}
+
 static esp_err_t status_get(httpd_req_t *req)
 {
     cJSON *o = cJSON_CreateObject();
@@ -505,26 +530,8 @@ static esp_err_t status_get(httpd_req_t *req)
         cJSON_AddItemToArray(rtj, d);
     }
 
-    srv_status_t ss;
-    ais_fwd_get_server_status(&ss);
-    cJSON *nsj = cJSON_AddObjectToObject(o, "nmea_server");
-    cJSON_AddStringToObject(nsj, "state", ais_fwd_server_state_str(ss.state));
-    cJSON_AddNumberToObject(nsj, "port", ss.port);
-    cJSON_AddNumberToObject(nsj, "sent", ss.sent);
-    cJSON_AddNumberToObject(nsj, "sent_per_min", ss.sent_last_min);
-    cJSON_AddNumberToObject(nsj, "dropped", ss.dropped);
-    cJSON_AddNumberToObject(nsj, "refused", ss.refused);
-    cJSON_AddStringToObject(nsj, "error", ss.error);
-    cJSON *cl = cJSON_AddArrayToObject(nsj, "clients");
-    for (int i = 0; i < SRV_CLIENTS_MAX; i++) {
-        if (!ss.client[i].connected_us) continue;
-        cJSON *c = cJSON_CreateObject();
-        cJSON_AddStringToObject(c, "addr", ss.client[i].addr);
-        cJSON_AddNumberToObject(c, "connected_s", (now_us - ss.client[i].connected_us) / 1000000);
-        cJSON_AddNumberToObject(c, "sent", ss.client[i].sent);
-        cJSON_AddNumberToObject(c, "dropped", ss.client[i].dropped);
-        cJSON_AddItemToArray(cl, c);
-    }
+    add_server(o, "nmea_server", SRV_TCP);
+    add_server(o, "ws_server", SRV_WS);
 
     fw_info_t fw;
     fw_update_info(&fw);
