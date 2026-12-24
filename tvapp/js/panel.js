@@ -39,6 +39,20 @@ function tideUrl(station, interval, from, hours) {
     "&begin_date=" + ymdUtc(from) + "&range=" + hours + "&datum=MLLW&station=" + encodeURIComponent(station) +
     "&time_zone=gmt&units=english&interval=" + interval + "&format=json";
 }
+// A curve through the highs and lows, a half cosine between each two: for NOAA's subordinate
+// stations, which have no half-hourly predictions.
+function curveFromHilo(ev) {
+  var out = [];
+  for (var i = 0; i < ev.length; i++) {
+    out.push({ t: ev[i].t, h: ev[i].h });
+    if (i + 1 === ev.length) break;
+    var a = ev[i], b = ev[i + 1];
+    for (var t = a.t + 1800; t < b.t; t += 1800) {
+      out.push({ t: t, h: a.h + (b.h - a.h) * (1 - Math.cos(Math.PI * (t - a.t) / (b.t - a.t))) / 2 });
+    }
+  }
+  return out;
+}
 function fetchTide() {
   var st = CFG.tide_station, now = Date.now() / 1000;
   if (!st) return Promise.resolve();
@@ -49,10 +63,12 @@ function fetchTide() {
     getText(tideUrl(st, "30", from, 72)).then(JSON.parse),
     getText(tideUrl(st, "hilo", from, 72)).then(JSON.parse),
   ]).then(function (r) {
-    if (r[1].error) throw new Error(r[1].error.message || "no predictions");
+    var bad = r[2].error || (!r[2].predictions && r[1].error);
+    if (bad) throw new Error(bad.message || "no predictions");
     if (r[0] && r[0].stations && r[0].stations[0]) PANEL.tideName = r[0].stations[0].name;
-    PANEL.tide = r[1].predictions.map(function (p) { return { t: tideTime(p.t), h: parseFloat(p.v) }; });
     PANEL.hilo = (r[2].predictions || []).map(function (p) { return { t: tideTime(p.t), h: parseFloat(p.v), high: p.type === "H" }; });
+    PANEL.tide = r[1].predictions ?
+      r[1].predictions.map(function (p) { return { t: tideTime(p.t), h: parseFloat(p.v) }; }) : curveFromHilo(PANEL.hilo);
   });
 }
 
