@@ -87,6 +87,18 @@ h2.fc_head { display:flex; align-items:center; overflow:visible; }
 #settings { position:fixed; left:0; top:0; width:1920px; height:1080px; background:rgba(5,12,20,.88); display:flex;
             align-items:center; justify-content:center; }
 #settings[hidden] { display:none; }
+/* Settings' help: over the settings, scrolled by ▲ ▼. */
+#help { position:fixed; left:0; top:0; width:1920px; height:1080px; background:rgba(5,12,20,.92); display:flex;
+        align-items:center; justify-content:center; z-index:30; }
+#help[hidden] { display:none; }
+#help .box { width:1600px; max-height:1000px; overflow:hidden; background:var(--bg); border:2px solid #26384d; border-radius:16px;
+             padding:24px 36px; display:flex; flex-direction:column; }
+#help .cols { display:flex; gap:48px; overflow:hidden; flex:1 1 auto; min-height:0; }
+#help .cols > div { flex:1 1 0; }
+#help h2 { margin:14px 0 2px; }
+#help p { margin:4px 0 6px; font-size:18px; line-height:1.35; color:var(--muted); }
+#help p b { color:var(--fg); margin-right:6px; }
+#help .hint { margin-top:10px; }
 #settings .box { width:1500px; background:var(--bg); border:2px solid #26384d; border-radius:16px; padding:28px 36px; }
 #settings .cols { display:flex; gap:48px; }
 #settings .cols > div { flex:1 1 0; }

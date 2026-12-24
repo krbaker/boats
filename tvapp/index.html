@@ -64,18 +64,14 @@
         <h2>AIS sources</h2>
         <label for="s_ws_url">WebSocket address</label>
         <input id="s_ws_url" type="text" placeholder="ws://192.168.1.50:8080/" autocapitalize="off" spellcheck="false">
-        <div class="hint">A WebSocket that sends NMEA 0183 AIS sentences (<code>!AIVDM</code>), one or more lines a message.</div>
         <label for="s_aishub_key">AISHub API key</label>
         <input id="s_aishub_key" type="text" autocapitalize="off" spellcheck="false">
-        <div class="hint">For stations that share their data with AISHub: vessels within 10 nm of the centre, once a minute.
-          Use either source or both; a vessel's position is only ever replaced by a newer one.</div>
 
         <h2>Centre position</h2>
         <div class="row">
           <div><label for="s_center_lat">Latitude</label><input id="s_center_lat" type="text" inputmode="decimal" placeholder="47.6062"></div>
           <div><label for="s_center_lon">Longitude</label><input id="s_center_lon" type="text" inputmode="decimal" placeholder="-122.3321"></div>
         </div>
-        <div class="hint">The middle of the map, and where distances to vessels are measured from.</div>
 
         <h2>Tides &amp; weather</h2>
         <label for="s_tide_station">NOAA tide station ID</label>
@@ -88,10 +84,6 @@
           <div><label for="s_wx_obs">NWS weather station</label><input id="s_wx_obs" type="text" placeholder="blank: the nearest" maxlength="7" autocapitalize="characters" spellcheck="false"></div>
           <div><label for="s_wx_wind">NOAA wind station</label><input id="s_wx_wind" type="text" inputmode="numeric" placeholder="8639348" maxlength="7"></div>
         </div>
-        <div class="hint">Station IDs are on tidesandcurrents.noaa.gov, zones on weather.gov/marine, buoys on ndbc.noaa.gov, and weather
-          stations (such as KBFI) on weather.gov under a place's current conditions. A wind station is a
-          tidesandcurrents.noaa.gov station with a wind sensor; the map's wind comes from it first, then the buoy, then the weather station.
-          Leave the tide station, zone, buoy or wind station empty to go without.</div>
       </div>
 
       <div>
@@ -114,15 +106,63 @@
             <select id="s_order"><option value="size">Largest</option><option value="speed">Fastest</option></select></div>
         </div>
         <label class="check"><input id="s_include_unknown" type="checkbox"> Vessels of unknown size or speed pass the limits</label>
-        <div class="hint">◀ ▶ change the numbers and choices.</div>
       </div>
     </div>
     <div class="buttons">
       <button id="s_save">Save</button>
       <button id="s_cancel" class="secondary">Cancel</button>
       <button id="s_forget" class="secondary">Forget all vessels</button>
+      <button id="s_help" class="secondary">Help</button>
       <span class="msg" id="s_msg"></span>
     </div>
+  </div>
+</div>
+
+<!-- What each setting means: opened by Settings' Help button; ▲ ▼ scroll, OK or Back close. -->
+<div id="help" hidden>
+  <div class="box">
+    <h1>Settings help</h1>
+    <div class="cols">
+      <div>
+        <h2>AIS sources</h2>
+        <p><b>WebSocket address</b> A WebSocket (<code>ws://</code> or <code>wss://</code>) that sends NMEA 0183 AIS sentences
+          (<code>!AIVDM</code>), one or more lines a message, such as an AIS display's own feed or a TCP feed through websockify.</p>
+        <p><b>AISHub API key</b> For stations that share their data with AISHub: the vessels within 10 nm of the centre, once a minute.
+          Use either source or both; a vessel's position is only ever replaced by a newer one.</p>
+        <h2>Centre position</h2>
+        <p><b>Latitude, longitude</b> The middle of the map (▶❚❚ comes back to it), where distances to vessels are measured from,
+          and where the nearest weather station, sunrise and sunset are found for.</p>
+        <h2>Tides &amp; weather</h2>
+        <p><b>NOAA tide station ID</b> From tidesandcurrents.noaa.gov, such as 9447130. Empty: no tide graph.</p>
+        <p><b>NOAA marine forecast zone</b> From weather.gov/marine, such as PZZ135: the forecast, and its watches, warnings
+          and advisories (a red ! by its title). Empty: no forecast.</p>
+        <p><b>NDBC buoy</b> From ndbc.noaa.gov, such as 46088: the water temperature, the waves (the blue arrow on the map's
+          edge) and wind. Empty: none.</p>
+        <p><b>NWS weather station</b> Such as KBFI, on weather.gov under a place's current conditions: air temperature,
+          humidity, barometer, sky and wind. Blank: the station nearest the centre.</p>
+        <p><b>NOAA wind station</b> A tidesandcurrents.noaa.gov station with a wind sensor, such as 8639348: wind every
+          6 minutes. The map's wind (the yellow arrow) comes from it first, then the buoy, then the weather station. Empty: none.</p>
+      </div>
+      <div>
+        <h2>Map</h2>
+        <p><b>OpenSeaMap seamarks</b> Buoys, lights and other seamarks from OpenSeaMap over the map.</p>
+        <p><b>Map tiles</b> The address of the map's tiles, with <code>{z}</code>, <code>{x}</code> and <code>{y}</code> in it.
+          OpenStreetMap's if left empty.</p>
+        <h2>Labels &amp; filters</h2>
+        <p><b>Names, speed</b> What a vessel's label on the map shows. Speeds under 1 kn are left off.</p>
+        <p><b>Shortest vessel, slowest vessel</b> Limits for the map: 0 means all. ◀ ▶ change them.</p>
+        <p><b>Below the limits</b> Hide just the label of a vessel under the limits, or the vessel too.</p>
+        <p><b>On top</b> Where vessels and their labels overlap, the largest or the fastest is drawn on top and keeps its label.</p>
+        <p><b>Unknown size or speed</b> Whether a vessel that hasn't said its size or speed passes the limits.</p>
+        <h2>Buttons</h2>
+        <p><b>Save</b> keeps the settings on the TV, through restarts and power-offs. <b>Cancel</b> (or Back) leaves them as they were.
+          <b>Forget all vessels</b> clears the vessels and their saved names.</p>
+        <h2>The remote</h2>
+        <p>◀ ▲ ▼ ▶ move the map · CH + / − zoom · ▶❚❚ back to the centre · OK settings · Back exits.
+          In settings, ▲ ▼ go between fields, ◀ ▶ change numbers and choices, OK opens the keyboard.</p>
+      </div>
+    </div>
+    <div class="hint">OK or Back to close · ▲ ▼ to scroll</div>
   </div>
 </div>
 

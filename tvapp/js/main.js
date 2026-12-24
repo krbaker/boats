@@ -205,7 +205,7 @@ function vesselRow(v) {
   var ic = typeIcon(v);
   return '<div class="v">' + flagImg(v) + '<span class="ty" style="background:' + ic[1] + '" title="' + esc(v.type || "") + '">' +
     '<svg viewBox="0 0 24 24">' + TYPE_ICON[ic[0]] + "</svg></span><b>" + esc(v.name || v.mmsi) + '</b><span class="kn">' +
-    (v.sog !== undefined ? v.sog.toFixed(v.sog < 100 ? 1 : 0) + " kn" : "") + '</span><span class="nm">' + (isFinite(v.nm) ? v.nm.toFixed(2) + " nm" : "—") + "</span></div>";
+    (v.sog !== undefined ? v.sog.toFixed(v.sog < 100 ? 1 : 0) + " kn" : "") + '</span><span class="nm">' + (isFinite(v.nm) ? v.nm.toFixed(v.nm < 10 ? 2 : 1) + " nm" : "—") + "</span></div>";
 }
 
 // Every name in one size, the one that fits AIS's longest (20 characters) in the name column: 20 of
@@ -358,6 +358,13 @@ function exitApp() {
 
 function onKey(e) {
   var k = e.keyCode;
+  if (!$("help").hidden) { // OK or Back close it; ▲ ▼ scroll, should it run over
+    var cols = $("help").querySelector(".cols");
+    if (k === KEY.BACK || k === KEY.ESC || k === KEY.ENTER) { $("help").hidden = true; setFocus(settingsFocus); }
+    else if (k === KEY.UP || k === KEY.DOWN) cols.scrollTop += k === KEY.UP ? -120 : 120;
+    e.preventDefault();
+    return;
+  }
   if (!$("settings").hidden) {
     var f = focusables(), cur = f[settingsFocus];
     if (k === KEY.BACK || k === KEY.ESC) { closeSettings(); e.preventDefault(); return; }
@@ -409,6 +416,7 @@ function init() {
   document.addEventListener("keydown", onKey);
   $("s_save").onclick = saveFromForm;
   $("s_cancel").onclick = closeSettings;
+  $("s_help").onclick = function () { $("help").hidden = false; $("help").querySelector(".cols").scrollTop = 0; };
   $("s_forget").onclick = function () { AIS.forget(); refresh(); msg("Forgot all vessels."); };
   $("attrib_sea").hidden = !CFG.seamarks;
   mapInit();
