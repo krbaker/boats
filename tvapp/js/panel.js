@@ -461,7 +461,7 @@ function showForecast() {
   var sec = document.getElementById("fc_sec"), el = document.getElementById("fc_info"), f = PANEL.forecast;
   sec.hidden = !CFG.wx_zone;
   if (!CFG.wx_zone) return;
-  document.getElementById("fc_title").textContent = "Marine forecast" + (f ? " · " + f.name : "");
+  document.getElementById("fc_title").textContent = f && f.name ? f.name : CFG.wx_zone; // the zone's ID until it loads
   document.getElementById("fc_alert").hidden = !(PANEL.alerts || []).some(function (a) { return /Warning|Watch|Advisory/.test(a.event); });
   var html = (PANEL.alerts || []).map(function (a) {
     var bad = /warning/i.test(a.event);
