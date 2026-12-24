@@ -10,8 +10,8 @@ the display's web page:
   and a blue one the waves (height and period). ADS-B aircraft from adsb.fi's open data (Settings → Show aircraft, on by
   default) are drawn as the web page draws dump1090's: an icon by emitter category along its track, red in an emergency.
   Between reports each is moved on along its track at its ground speed (up to 20 s), redrawn twice a second.
-- **Right:** the vessels heard in the last 10 minutes, nearest the centre first, a line each: the country's flag (from
-  flagcdn.com), a pictogram of the type on the map's colour for it, the name, speed and distance. Aids to navigation are
+- **Right:** the vessels heard in the last 10 minutes, nearest the centre first, a line each: a pictogram of the type
+  on the map's colour for it, the name, speed, distance, and the country's flag (from flagcdn.com) at the right. Aids to navigation are
   on the chart only. Aircraft inside the map's view are mixed in by distance: the flag of the country its ICAO address
   belongs to, a pictogram of its kind, the airline's logo (from its callsign's ICAO designator, Jxck-S/airline-logos via
   jsDelivr), callsign, altitude, speed and distance.

@@ -73,10 +73,10 @@ h2.fc_head { display:flex; align-items:center; overflow:visible; }
 .src.late { border-color:var(--warn); color:var(--warn); background:#4a3a14; }
 .src.old { border-color:var(--bad); color:var(--bad); background:#5a1820; }
 #vessel_list { flex:1 1 auto; min-height:0; overflow:hidden; margin-top:10px; }
-/* A vessel: flag, type pictogram, name, then speed and distance in their own right-aligned columns. */
+/* A vessel: type pictogram, name, speed and distance in their own right-aligned columns, then the flag. */
 .v { display:flex; align-items:center; gap:7px; background:var(--card); border-radius:8px; padding:5px 8px; margin-bottom:4px;
      white-space:nowrap; font-size:20px; }
-.v .fl { width:32px; height:24px; flex:none; border-radius:3px; }
+.v .fl { width:32px; height:24px; flex:none; border-radius:3px; order:1; margin-left:5px; } /* the flag goes last, at the right */
 .v .ty { width:34px; height:26px; flex:none; border-radius:6px; display:flex; align-items:center; justify-content:center; }
 .v .ty svg { width:24px; height:24px; fill:#fff; }
 .v b { flex:1 1 auto; min-width:0; overflow:hidden; } /* sized by fitNames() to fit a 20-character name */
