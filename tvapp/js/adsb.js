@@ -4,7 +4,7 @@
 // emergencies and ages follow that: a position 20 s old is dimmed and one 60 s old dropped.
 "use strict";
 
-var ADSB = { list: [], state: "off", error: "", lastOk: 0, timer: null, gen: 0, busy: false };
+var ADSB = { list: [], state: "off", error: "", lastOk: 0, timer: null, gen: 0, busy: false, offsets: [] };
 var ADSB_EVERY_MS = 5000, ADSB_STALE_S = 20, ADSB_EXPIRY_S = 60, ADSB_MAX_NM = 250;
 // Between reports an aircraft is moved on along its track at its ground speed (dead reckoning), for
 // at most this long past its position, and the map redrawn this often while any are shown.
@@ -90,8 +90,8 @@ function adsbFetch() {
   getText("https://opendata.adsb.fi/api/v2/lat/" + area.lat.toFixed(4) + "/lon/" + area.lon.toFixed(4) + "/dist/" + area.nm)
     .then(JSON.parse).then(function (j) {
       if (gen !== ADSB.gen) return;
-      var now = Date.now();
-      ADSB.list = (j.ac || j.aircraft || []).map(function (a) { return adsbFrom(a, now); }).filter(Boolean);
+      var now = Date.now(), snap = snapshotMs(j, now);
+      ADSB.list = (j.ac || j.aircraft || []).map(function (a) { return adsbFrom(a, snap); }).filter(Boolean);
       ADSB.state = "ok"; ADSB.error = ""; ADSB.lastOk = now;
     }).catch(function (e) {
       if (gen !== ADSB.gen) return;
@@ -102,6 +102,20 @@ function adsbFetch() {
       if (typeof refresh === "function") refresh();
       ADSB.timer = setTimeout(adsbFetch, ADSB_EVERY_MS);
     });
+}
+
+// When the reply's snapshot was made, on our clock. Its positions' ages (seen_pos) count from then,
+// and adsb.fi's snapshots are already 0.2-2 s old when they arrive, by a different amount each time;
+// taken from our arrival time instead, aircraft lurch forward and back by up to ~150 m a poll. Our
+// clock and theirs differ too, so: the smallest arrival-minus-snapshot gap of the last 20 replies
+// is the clocks' offset (plus the quickest delivery), and each snapshot is as much older as it
+// arrived later than that.
+function snapshotMs(j, nowMs) {
+  if (typeof j.now !== "number") return nowMs;
+  var serverMs = j.now > 1e11 ? j.now : j.now * 1000; // seconds (adsb.fi) or milliseconds (adsb.lol)
+  ADSB.offsets.push(nowMs - serverMs);
+  if (ADSB.offsets.length > 20) ADSB.offsets.shift();
+  return serverMs + Math.min.apply(null, ADSB.offsets);
 }
 
 // The view moved: ask again soon for the new area (but not more than once a second).
@@ -116,6 +130,7 @@ function adsbRestart() {
   clearTimeout(ADSB.timer);
   ADSB.gen++;
   ADSB.busy = false;
+  ADSB.offsets = [];
   if (!CFG.adsb) { ADSB.list = []; ADSB.state = "off"; ADSB.lastOk = 0; return; }
   ADSB.state = "connecting";
   ADSB.timer = setTimeout(adsbFetch, 500);

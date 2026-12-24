@@ -372,6 +372,13 @@ def main():
         east = lambda lon: (lon + 122.0) * 60 * _m.cos(_m.radians(47.0))
         if not (abs(dr[0][0] - 47.0) < 1e-9 and abs(east(dr[0][1]) - 1.0) < 1e-6 and abs(east(dr[1][1]) - 2.0) < 1e-6 and dr[2] == [47.0, -122.0]):
             bad.append(("predict", dr))
+        snap = page.evaluate("""() => {  // positions timed from the reply's snapshot, not its arrival
+          ADSB.offsets = [];
+          const a = snapshotMs({now: 1000}, 1001500);   // arrived 1.5 s after the snapshot (and a clock 0 s off): the quickest yet
+          const b = snapshotMs({now: 1005}, 1006200);   // 1.2 s: quicker still, so the offset is 1.2 s
+          const c = snapshotMs({now: 1010}, 1013200);   // 3.2 s: this snapshot is 2 s older than the quickest
+          return [a, b, c, ADSB.offsets.length]; }""")
+        if snap != [1001500, 1006200, 1011200, 3]: bad.append(("snapshot", snap))
         print("aircraft:", "ok" if not bad else ("FAIL", bad), ADSB_URLS[:1], ac["count"])
         print("names:", "ok" if not names["cut"] and names["px"] < 20 else "FAIL", names)
         page.screenshot(path=str(OUT / "tv_main.png"))
@@ -400,4 +407,5 @@ def main():
         br.close()
     print("console errors:", errors or "none")
 
-main()
+if __name__ == "__main__":
+    main()
