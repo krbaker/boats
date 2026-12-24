@@ -12,7 +12,9 @@ the display's web page:
   Between reports each is moved on along its track at its ground speed (up to 20 s), redrawn twice a second.
 - **Right:** the vessels heard in the last 10 minutes, nearest the centre first, a line each: the country's flag (from
   flagcdn.com), a pictogram of the type on the map's colour for it, the name, speed and distance. Aids to navigation are
-  on the chart only. Aircraft inside the map's view are mixed in by distance: callsign, altitude, speed and distance.
+  on the chart only. Aircraft inside the map's view are mixed in by distance: the flag of the country its ICAO address
+  belongs to, a pictogram of its kind, the airline's logo (from its callsign's ICAO designator, Jxck-S/airline-logos via
+  jsDelivr), callsign, altitude, speed and distance.
   Under the list is a status tile for each source.
 - **Left:**
   - The clock.
@@ -128,6 +130,7 @@ empty there, because a normal web page isn't allowed to fetch from NOAA's and NW
 | `index.html`, `css/app.css` | The page, laid out for 1920 × 1080 |
 | `js/ais.js` | The AIS decoder and vessel list, a port of `firmware/components/ais/ais.c` and `main/ais/vessel_db.c` |
 | `js/map.js` | The map, a port of the web page's map (`firmware/main/web/index.html`) on web-Mercator tiles, with `ui_map.c`'s wind and wave arrows |
+| `js/icao.js` | Aircraft countries by ICAO address block (from tar1090's `flags.js`) |
 | `js/adsb.js` | Aircraft from adsb.fi (readsb's `aircraft.json`), kinds and emergencies as `components/adsb_parse` |
 | `js/panel.js` | Tides, current weather, buoy and marine forecast, parsed as `firmware/main/tide/` and `components/weather_parse/` do |
 | `js/sky.js` | Sunrise, sunset, the moon's phase and the weather icon, ports of `astro.c`, `wx.c` and `main/ui/wx_icon_render.c` |

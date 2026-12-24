@@ -201,6 +201,8 @@ def route(r):
     if "data.aishub.net" in u:
         HUB_URLS.append(u); return r.fulfill(body=aishub_json(), content_type="application/json")
     if "tile.openstreetmap" in u: return r.fulfill(body=tile_png(), content_type="image/png")
+    if "airline-logos" in u:
+        return r.fulfill(body=flag_png("x/us.png"), content_type="image/png") if u.endswith("/UAL.png") else r.fulfill(status=404, body="")
     if "flagcdn.com" in u: return r.fulfill(body=flag_png(u), content_type="image/png")
     if "openseamap" in u: return r.fulfill(body=empty_png(), content_type="image/png")
     if "mdapi" in u: return r.fulfill(body=json.dumps({"stations": [{"name": "Seattle"}]}), content_type="application/json")
@@ -347,13 +349,17 @@ def main():
           list: [].map.call(document.querySelectorAll('#vessel_list .v.ac'), e => e.querySelector('b').textContent + '|' + e.querySelector('.alt').textContent +
                 '|' + e.querySelector('.kn').textContent + '|' + e.querySelector('.ty').style.background),
           map: MAP.aircraft.map(a => a.flight).sort(), count: document.getElementById('vessel_count').textContent,
-          tile: (document.querySelector('#feeds [data-src=adsb]') || {}).className })""")
+          tile: (document.querySelector('#feeds [data-src=adsb]') || {}).className,
+          extra: [].map.call(document.querySelectorAll('#vessel_list .v.ac'), e => e.querySelector('b').textContent + ':' +
+                 (e.querySelector('img.fl') ? e.querySelector('img.fl').src.slice(-6, -4) : '--') + ':' +
+                 (e.querySelector('.lg img') ? e.querySelector('.lg img').src.split('/').pop() : '-')).sort() })""")
         names_l = [x.split("|")[0] for x in ac["list"]]
         bad = []
         if sorted(names_l) != ["BAD7700", "N911HC", "UAL452"]: bad.append(("list", ac["list"]))
         if ac["map"] != ["BAD7700", "FARAWAY", "N911HC", "UAL452"]: bad.append(("map", ac["map"]))
         if "Aircraft (3)" not in ac["count"]: bad.append(("count", ac["count"]))
         if not any(x.startswith("BAD7700|3,500 ft|180 kn|") and "224, 36, 43" in x for x in ac["list"]): bad.append(("emergency", ac["list"]))
+        if ac["extra"] != ["BAD7700:us:-", "N911HC:us:-", "UAL452:us:UAL.png"]: bad.append(("flag/logo", ac["extra"]))
         if ac["tile"] != "src ok": bad.append(("tile", ac["tile"]))
         if not ADSB_URLS or "/lat/" not in ADSB_URLS[0] or "/dist/" not in ADSB_URLS[0]: bad.append(("url", ADSB_URLS[:1]))
         dr = page.evaluate("""() => {  // dead reckoning: 10 s at 360 kn due east is 1 nm east, no further than 20 s

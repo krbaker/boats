@@ -81,6 +81,9 @@ h2.fc_head { display:flex; align-items:center; overflow:visible; }
 .v .ty svg { width:24px; height:24px; fill:#fff; }
 .v b { flex:1 1 auto; min-width:0; overflow:hidden; } /* sized by fitNames() to fit a 20-character name */
 .v .kn { width:72px; flex:none; text-align:right; color:var(--muted); font-size:18px; }
+.v .lg { width:26px; height:26px; flex:none; border-radius:5px; background:#e8eef5; padding:1px; }
+.v .lg:empty { visibility:hidden; }
+.v .lg img { width:24px; height:24px; display:block; }
 .v .alt { width:92px; flex:none; text-align:right; color:var(--muted); font-size:18px; }
 .v .nm { width:78px; flex:none; text-align:right; }
 

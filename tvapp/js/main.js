@@ -226,9 +226,12 @@ function typeIcon(v) {
   return [k, shipColor(t)];
 }
 // Flags from flagcdn.com, as mapbuilder/make_flags.py takes them for the display's card; none for an unknown MID.
+// The list is rebuilt every 2 s: an image that failed (no such flag or logo) is remembered, not asked for again.
+var IMG_MISSING = {};
+function imgMissing(el) { IMG_MISSING[el.getAttribute("src")] = true; el.style.visibility = "hidden"; }
 function flagImg(v) {
-  return v.flag ? '<img class="fl" src="https://flagcdn.com/32x24/' + encodeURIComponent(v.flag) + '.png" alt="" onerror="this.style.visibility=\'hidden\'">' :
-    '<span class="fl"></span>';
+  var src = v.flag ? "https://flagcdn.com/32x24/" + encodeURIComponent(v.flag) + ".png" : "";
+  return src && !IMG_MISSING[src] ? '<img class="fl" src="' + src + '" alt="" onerror="imgMissing(this)">' : '<span class="fl"></span>';
 }
 function vesselRow(v) {
   var ic = typeIcon(v);
@@ -277,9 +280,18 @@ function acIcon(kind) {
          kind === 9 ? "balloon" : kind === 10 ? "parachute" : kind === 12 ? "uav" : "jet";
 }
 function thousands(n) { return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ","); }
+// An airline's logo by the ICAO designator its callsign starts with (UAL452: United), from the
+// Jxck-S/airline-logos collection (FlightAware's); none for a registration (N911HC) or an unknown one.
+var LOGO_URL = "https://cdn.jsdelivr.net/gh/Jxck-S/airline-logos@main/flightaware_logos/";
+function airlineLogo(a) {
+  var m = /^([A-Z]{3})[0-9]/.exec(a.flight || "");
+  var src = m ? LOGO_URL + m[1] + ".png" : "";
+  return '<span class="lg">' + (src && !IMG_MISSING[src] ? '<img src="' + src + '" alt="" onerror="imgMissing(this); this.parentNode.style.visibility=\'hidden\'">' : "") + "</span>";
+}
 function aircraftRow(a) {
-  return '<div class="v ac"><span class="fl"></span><span class="ty" style="background:' + (a.emergency ? ADSB_EMERG_COLOR : ADSB_COLOR) + '">' +
-    '<svg viewBox="0 0 24 24">' + AC_ICON[acIcon(a.kind)] + "</svg></span><b>" + esc(a.flight || a.reg || a.hex.toUpperCase()) + "</b>" +
+  var c = icaoCountry(a.hex);
+  return '<div class="v ac">' + flagImg({ flag: c ? c.cc : "" }) + '<span class="ty" style="background:' + (a.emergency ? ADSB_EMERG_COLOR : ADSB_COLOR) + '">' +
+    '<svg viewBox="0 0 24 24">' + AC_ICON[acIcon(a.kind)] + "</svg></span>" + airlineLogo(a) + "<b>" + esc(a.flight || a.reg || a.hex.toUpperCase()) + "</b>" +
     '<span class="alt">' + (a.ground ? "GND" : a.alt_ft !== undefined ? thousands(a.alt_ft) + " ft" : "") + '</span><span class="kn">' +
     (a.gs_kn >= 0.5 ? Math.round(a.gs_kn) + " kn" : "") + '</span><span class="nm">' + (isFinite(a.nm) ? a.nm.toFixed(a.nm < 10 ? 2 : 1) + " nm" : "—") + "</span></div>";
 }
