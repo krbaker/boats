@@ -30,8 +30,12 @@ section.grow:after { content:""; position:absolute; left:0; right:0; bottom:0; h
 #fc_info p b { color:var(--fg); }
 .wx_top { display:flex; align-items:center; gap:10px; margin:-4px 0 2px; }
 #wx_icon { width:72px; height:72px; flex:none; }
-#wx_icon[hidden], #wx_alert[hidden] { display:none; }
-#wx_alert { color:var(--bad); font-size:40px; font-weight:800; margin-left:-8px; }
+#wx_icon[hidden] { display:none; }
+/* The forecast's title, and a red "!" at its right while a watch, warning or advisory is out. */
+h2.fc_head { display:flex; align-items:center; overflow:visible; }
+#fc_title { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; }
+#fc_alert { color:var(--bad); font-size:34px; font-weight:800; line-height:22px; margin-left:10px; }
+#fc_alert[hidden] { display:none; }
 #wx_temp { font-size:44px; font-weight:700; margin-left:auto; }
 .kv svg.trend { width:22px; height:22px; vertical-align:-4px; stroke:var(--fg); }
 .kv small { font-size:16px; color:var(--muted); margin-left:2px; }
@@ -56,13 +60,16 @@ section.grow:after { content:""; position:absolute; left:0; right:0; bottom:0; h
 /* ---- Right: vessels ---- */
 #right { width:480px; flex:none; display:flex; flex-direction:column; padding:20px 20px 20px 16px; }
 #right h2 { margin-top:14px; margin-bottom:2px; }
-#feeds { background:var(--card); border-radius:12px; padding:10px 16px; font-size:19px; }
-.feed { display:flex; align-items:center; gap:10px; padding:2px 0; }
-.feed[hidden] { display:none; }
-.feed .dot { width:14px; height:14px; border-radius:50%; background:#5b6b7c; flex:none; }
-.feed.ok .dot { background:var(--ok); }
-.feed.bad .dot { background:var(--bad); }
-.feed .text { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+/* The sources' status: a tile each, its symbol over the data's age, green / orange / red by lateness. */
+#feeds { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; flex:none; }
+#feeds:empty { display:none; }
+.src { width:56px; height:60px; border-radius:10px; border:2px solid #5b6b7c; background:#1b2b3f; color:#8fa3b8;
+       display:flex; flex-direction:column; align-items:center; justify-content:center; }
+.src svg { width:30px; height:30px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
+.src span { font-size:14px; font-weight:700; line-height:16px; margin-top:1px; }
+.src.ok { border-color:var(--ok); color:var(--ok); background:#173a2c; }
+.src.late { border-color:var(--warn); color:var(--warn); background:#4a3a14; }
+.src.old { border-color:var(--bad); color:var(--bad); background:#5a1820; }
 #vessel_list { flex:1 1 auto; min-height:0; overflow:hidden; margin-top:10px; }
 .v { background:var(--card); border-radius:10px; padding:7px 12px; margin-bottom:6px; }
 .v .l1, .v .l2 { display:flex; justify-content:space-between; gap:10px; white-space:nowrap; }

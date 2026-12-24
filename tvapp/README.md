@@ -8,19 +8,21 @@ the display's web page:
   filters). It's drawn over OpenStreetMap tiles with OpenSeaMap seamarks, not a map-builder chart set. As on the
   display, a yellow arrow at the edge shows where the wind comes from (mph, and the gust when it's 10 or more above),
   and a blue one the waves (height and period).
-- **Right:** the vessels heard in the last 10 minutes, nearest the centre first, and the AIS sources' status.
+- **Right:** the vessels heard in the last 10 minutes, nearest the centre first, and under them a status tile for each source.
 - **Left:**
   - The clock.
   - A NOAA tide station's graph, the last 6 hours and the next 24. Each high and low has its time above and its
     height in yellow below; the current height is at the top of the yellow "now" bar.
-  - The current weather: the display's sun, moon and cloud icon (with a red "!" for a watch, warning or advisory),
+  - The current weather: the display's sun, moon and cloud icon,
     air temperature, water temperature (from the buoy), humidity, the barometer with an arrow tilted by its 3-hour
     change, and today's sunrise and sunset. It comes from the NWS station set in Settings, or if that's blank, the one
     nearest the centre position (usually an airport), found as the display finds it.
-  - The NWS marine forecast for a zone, with its watches, warnings and advisories.
+  - The NWS marine forecast for a zone, with its watches, warnings and advisories (and a red "!" by its title while one is out).
 
-  The wind arrow uses the NWS station's wind, or else the buoy's. Waves need the NDBC buoy; one that reports no wave
-  direction gets its waves as figures in the weather box instead of an arrow.
+  The wind arrow uses, in order, a NOAA CO-OPS wind station's 6-minute wind (Settings → NOAA wind station,
+  for example 8639348; used while under 30 minutes old), the NDBC buoy's (under 1 hour), then the NWS station's
+  hourly wind (under 2 hours).
+  Waves need the NDBC buoy; one that reports no wave direction gets its waves as figures in the weather box instead of an arrow.
 
 It has no SDR, network setup, retransmitting or TCP server. Its only inputs are AIS sources: a WebSocket, AISHub, or
 both at once.
@@ -47,8 +49,22 @@ so it shows more than your own receiver hears.
 
 **With both:** a vessel's position, speed, course and heading are only replaced by a newer report. A WebSocket report
 is timed when it arrives, and an AISHub one by its own time stamp, so a delayed AISHub record never moves a vessel back
-to where it was. AISHub's name, type and size only fill in what the vessel's own messages haven't given. The status at
-the top of the vessel list shows each source.
+to where it was. AISHub's name, type and size only fill in what the vessel's own messages haven't given.
+
+**Source status:** under the vessel list is a tile for each source that's set up: AIS (WebSocket), AISHub, tide,
+buoy, wind station, weather station and forecast. Each shows the age of its newest data (`17s`, `5m`, `1h`) and is
+green while that's as fresh as the source usually is, orange when it's late, and red when it's old or the source has
+failed with nothing to show ("!"). Grey "…" means it's still loading.
+
+| Tile | Green under | Orange under |
+|---|---|---|
+| AIS (last line received; red while disconnected) | 1 min | 5 min |
+| AISHub (last answer) | 2.5 min | 5.5 min |
+| Tide (last fetch) | 7 h | 24 h |
+| Buoy (newest report) | 75 min | 3 h |
+| Wind station (newest report) | 15 min | 30 min |
+| Weather station (newest observation) | 90 min | 3 h |
+| Forecast (last fetch) | 1 h | 3 h |
 
 ## Remote
 

@@ -5,7 +5,7 @@ var SETTINGS_KEY = "ais_tv_settings_v1";
 var SEAMARK_URL = "https://tiles.openseamap.org/seamark/{z}/{x}/{y}.png";
 var DEFAULTS = {
   ws_url: "", aishub_key: "", center_lat: 0, center_lon: 0, zoom: 13,
-  tide_station: "", wx_zone: "", wx_buoy: "", wx_obs: "",
+  tide_station: "", wx_zone: "", wx_buoy: "", wx_obs: "", wx_wind: "",
   tile_url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png", seamarks: true,
   // As the display's defaults (firmware/main/config/settings.c).
   filter: { label_name: true, label_speed: true, min_len_ft: 0, min_speed_kn: 0, mode: "label", order: "size", include_unknown: true },
@@ -27,7 +27,7 @@ function saveSettings() { try { localStorage.setItem(SETTINGS_KEY, JSON.stringif
 function $(id) { return document.getElementById(id); }
 
 // ---- The WebSocket ----
-var FEED = { ws: null, state: "off", error: "", retryMs: 5000, timer: null, recent: [], partial: "" };
+var FEED = { ws: null, state: "off", error: "", retryMs: 5000, timer: null, partial: "", lastMs: 0, tiles: "" };
 
 function feedConnect() {
   clearTimeout(FEED.timer);
@@ -46,6 +46,7 @@ function feedConnect() {
   ws.onmessage = function (e) {
     var text = typeof e.data === "string" ? e.data : new TextDecoder().decode(new Uint8Array(e.data));
     var now = Date.now(), lines = (FEED.partial + text).split(/\r?\n/), last = lines.pop();
+    FEED.lastMs = now;
     // A bridge from a TCP feed may split a sentence between messages: keep an unfinished one for the next.
     // (A server that sends one sentence a message, with no newline, has its last line finished.)
     if (/![A-Z]{2}VD[MO],[^*]*\*[0-9A-Fa-f]{2}/.test(last)) { lines.push(last); last = ""; }
@@ -53,7 +54,7 @@ function feedConnect() {
     lines.forEach(function (l) {
       if (!l) return;
       var r = AIS.parseLine(l, now);
-      if (r) { AIS.update(r, now); FEED.recent.push(now); }
+      if (r) AIS.update(r, now);
     });
   };
   ws.onerror = function () { FEED.error = "can't connect"; };
@@ -113,32 +114,52 @@ function hubRestart() {
   showFeed();
 }
 
-function showFeedRow(id, cls, text) {
-  var el = $(id);
-  el.hidden = text === null;
-  el.className = "feed " + cls;
-  el.querySelector(".text").textContent = text || "";
+// ---- The sources' status tiles, at the foot of the vessel list ----
+// Each shows its data's age; green while it's as fresh as that source ever is, orange when it's late,
+// red when it's old (or the source has failed and has nothing). Grey while it's first loading.
+var SRC_ICON = {
+  ais: '<path d="M12 11v10M8 21h8"/><circle cx="12" cy="9" r="2"/><path d="M8 5a6 6 0 0 0 0 8M16 5a6 6 0 0 1 0 8M5 2a10 10 0 0 0 0 14M19 2a10 10 0 0 1 0 14"/>',
+  hub: '<path d="M7 18h10a4 4 0 0 0 .6-7.95A6 6 0 0 0 6.2 9.1 4.5 4.5 0 0 0 7 18z"/>',
+  tide: '<path d="M2 9c2.5-3 4.5-3 7 0s4.5 3 7 0 4.5-3 6 -1M2 16c2.5-3 4.5-3 7 0s4.5 3 7 0 4.5-3 6-1"/>',
+  buoy: '<path d="M12 2v4M9 6h6l2 9H7zM4 19c2.5-2 5-2 8 0s5.5 2 8 0"/>',
+  wind: '<path d="M3 8h11a3 3 0 1 0-3-3M3 12h16a3 3 0 1 1-3 3M3 16h8"/>',
+  wx: '<path d="M10 14.5V4a2 2 0 1 1 4 0v10.5a4 4 0 1 1-4 0z"/><path d="M12 9v7"/>',
+  fc: '<path d="M6 2h9l4 4v16H6z"/><path d="M14 2v5h5M9 12h7M9 16h7"/>'
+};
+function shortAge(s) {
+  if (s < 60) return Math.max(0, Math.round(s)) + "s";
+  if (s < 3600) return Math.floor(s / 60) + "m";
+  if (s < 86400) return Math.floor(s / 3600) + "h";
+  return Math.floor(s / 86400) + "d";
 }
-
+function srcTile(icon, age, okS, lateS, failed) {
+  var cls = age === null ? (failed ? "old" : "") : age < okS ? "ok" : age < lateS ? "late" : "old";
+  if (failed && cls === "ok") cls = "late"; // has data, but the last asks failed
+  return '<div class="src ' + cls + '" data-src="' + icon + '"><svg viewBox="0 0 24 24">' + SRC_ICON[icon] + "</svg><span>" +
+    (age === null ? (failed ? "!" : "…") : shortAge(age)) + "</span></div>";
+}
 function showFeed() {
-  var now = Date.now();
-  FEED.recent = FEED.recent.filter(function (t) { return now - t < 60000; });
-  var text = null;
-  if (FEED.state === "off") text = CFG.aishub_key ? null : "No AIS source: press OK to set one";
-  else if (FEED.state === "connecting") text = "Connecting to " + CFG.ws_url + "…";
-  else if (FEED.state === "connected") {
-    var last = AIS.stats.last_ms ? Math.round((now - AIS.stats.last_ms) / 1000) : -1;
-    text = "Connected · " + FEED.recent.length + " messages a minute" + (last > 60 ? " · last " + ago(last) : "");
-  } else text = CFG.ws_url + ": " + FEED.error + ", retrying";
-  showFeedRow("feed_ws", FEED.state === "connected" ? "ok" : FEED.state === "error" ? "bad" : "", text);
-
-  var hub = null;
-  if (HUB.state === "connecting") hub = "AISHub: asking…";
-  else if (HUB.state === "ok") hub = "AISHub · " + HUB.count + " vessels · " + ago((now - HUB.lastOk) / 1000);
-  else if (HUB.state === "error") hub = "AISHub: " + HUB.error + ", retrying";
-  // An answer that has gone stale (the last few failed) shows as a problem even before the error does.
-  var hubCls = HUB.state === "ok" && now - HUB.lastOk < 3 * HUB_EVERY_MS ? "ok" : HUB.state === "connecting" ? "" : "bad";
-  showFeedRow("feed_hub", hubCls, hub);
+  var now = Date.now(), s = now / 1000, P = PANEL, got = P.got || {}, err = P.errors || {}, html = "";
+  var since = function (t) { return t ? Math.max(0, s - t) : null; };
+  if (CFG.ws_url) { // the local feed: a line a few seconds apart; red, too, while it's disconnected
+    var down = FEED.state === "error";
+    html += srcTile("ais", since(FEED.lastMs / 1000), 60, 300, down);
+  }
+  if (CFG.aishub_key) // asked every 65 s
+    html += srcTile("hub", since(HUB.lastOk / 1000), 150, 330, HUB.state === "error");
+  if (CFG.tide_station) // predictions, fetched every 6 hours
+    html += srcTile("tide", since(got.tide), 7 * 3600, 24 * 3600, !!err.tide);
+  if (CFG.wx_buoy) { // NDBC posts each hour's reports 20 to 50 minutes on
+    var b = P.buoy;
+    html += srcTile("buoy", since(b && b.latest), 75 * 60, 3 * 3600, !!err.buoy);
+  }
+  if (CFG.wx_wind) // 6-minute data
+    html += srcTile("wind", since(P.wind && P.wind.when), 15 * 60, 30 * 60, !!err.wind);
+  if (haveCentre() || CFG.wx_obs) // hourly observations
+    html += srcTile("wx", since(P.obs && P.obs.when), 90 * 60, 3 * 3600, !!err.obs);
+  if (CFG.wx_zone) // fetched every 30 minutes
+    html += srcTile("fc", since(got.forecast), 60 * 60, 3 * 3600, !!err.forecast);
+  if (html !== FEED.tiles) { $("feeds").innerHTML = html; FEED.tiles = html; }
 }
 
 // ---- The vessel list (as the web page's AIS Data tab) ----
@@ -162,16 +183,16 @@ function refresh() {
     var cc = v.flag ? '<span class="cc">' + esc(v.flag.toUpperCase()) + "</span>" : "";
     return '<div class="v"><div class="l1"><b>' + esc(v.name || v.mmsi) + "</b><span>" +
       (isFinite(v.nm) ? v.nm.toFixed(2) + " nm" : "—") + '</span></div><div class="l2"><span class="t">' + cc +
-      esc(v.type || v.class || "") + "</span><span>" + (v.sog !== undefined ? v.sog.toFixed(1) + " kn · " : "") + ago(v.age_s) + "</span></div></div>";
-  }).join("") : '<div class="hint">None heard yet.</div>';
+      esc(v.type || v.class || "") + "</span><span>" + (v.sog !== undefined ? v.sog.toFixed(1) + " kn" : "") + "</span></div></div>";
+  }).join("") : '<div class="hint">' + (CFG.ws_url || CFG.aishub_key ? "None heard yet." : "No AIS source: press OK to set one.") + "</div>";
   showFeed();
 }
 
 // ---- The left panel's placeholder when nothing is set ----
-function showLeftEmpty() { $("left_empty").hidden = !!(CFG.tide_station || CFG.wx_buoy || CFG.wx_zone || CFG.wx_obs || CFG.center_lat || CFG.center_lon); }
+function showLeftEmpty() { $("left_empty").hidden = !!(CFG.tide_station || CFG.wx_buoy || CFG.wx_zone || CFG.wx_obs || CFG.wx_wind || CFG.center_lat || CFG.center_lon); }
 
 // ---- Settings ----
-var FIELDS = ["ws_url", "aishub_key", "center_lat", "center_lon", "tide_station", "wx_zone", "wx_buoy", "wx_obs", "tile_url"];
+var FIELDS = ["ws_url", "aishub_key", "center_lat", "center_lon", "tide_station", "wx_zone", "wx_buoy", "wx_obs", "wx_wind", "tile_url"];
 var FILTER_FIELDS = ["label_name", "label_speed", "min_len_ft", "min_speed_kn", "mode", "order", "include_unknown"];
 var settingsFocus = 0;
 
@@ -212,6 +233,8 @@ function saveFromForm() {
   if (url && !/^wss?:\/\//i.test(url)) return msg("The AIS server's address starts ws:// or wss://.", true);
   var obs = $("s_wx_obs").value.trim().toUpperCase();
   if (obs && !/^[A-Z0-9]{3,7}$/.test(obs)) return msg("A weather station's ID is letters and digits, such as KBFI. Leave it blank for the nearest.", true);
+  var wind = $("s_wx_wind").value.trim();
+  if (wind && !/^\d{7}$/.test(wind)) return msg("A wind station's ID is NOAA's 7 digits, such as 8639348. Leave it blank to go without.", true);
   var old = JSON.stringify(CFG);
   CFG.ws_url = url;
   CFG.aishub_key = key;
@@ -221,6 +244,7 @@ function saveFromForm() {
   CFG.wx_zone = $("s_wx_zone").value.trim().toUpperCase();
   CFG.wx_buoy = $("s_wx_buoy").value.trim().toUpperCase();
   CFG.wx_obs = obs;
+  CFG.wx_wind = wind;
   CFG.tile_url = $("s_tile_url").value.trim() || DEFAULTS.tile_url;
   CFG.seamarks = $("s_seamarks").checked;
   FILTER_FIELDS.forEach(function (k) {
@@ -232,7 +256,7 @@ function saveFromForm() {
   if (before.ws_url !== CFG.ws_url) feedConnect();
   if (before.center_lat !== CFG.center_lat || before.center_lon !== CFG.center_lon) mapCentre();
   if (before.aishub_key !== CFG.aishub_key || before.center_lat !== CFG.center_lat || before.center_lon !== CFG.center_lon) hubRestart();
-  if (before.tide_station !== CFG.tide_station || before.wx_zone !== CFG.wx_zone || before.wx_buoy !== CFG.wx_buoy || before.wx_obs !== CFG.wx_obs ||
+  if (before.tide_station !== CFG.tide_station || before.wx_zone !== CFG.wx_zone || before.wx_buoy !== CFG.wx_buoy || before.wx_obs !== CFG.wx_obs || before.wx_wind !== CFG.wx_wind ||
       before.center_lat !== CFG.center_lat || before.center_lon !== CFG.center_lon) panelReset(); // the weather station follows the centre
   if (before.tile_url !== CFG.tile_url || before.seamarks !== CFG.seamarks) { MAP.tiles = {}; MAP.tileOrder = []; }
   $("attrib_sea").hidden = !CFG.seamarks;

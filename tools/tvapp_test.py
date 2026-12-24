@@ -154,13 +154,13 @@ def buoy_txt():
     return "\n".join(out)
 
 def obs_json():
-    """Four hourly observations: NW 25 km/h gusting 50, scattered cloud, the barometer down 0.07 inHg in 3 h."""
+    """Four hourly observations, the newest 74 minutes old (as KNGU was): NW 25 km/h gusting 50, scattered cloud, the barometer down 0.07 inHg in 3 h."""
     now = datetime.datetime.now(datetime.timezone.utc).replace(second=0, microsecond=0)
     feats = []
     for h in range(4):
         q = lambda v: {"value": v}
         feats.append({"properties": {
-            "timestamp": (now - datetime.timedelta(hours=h, minutes=7)).isoformat(),
+            "timestamp": (now - datetime.timedelta(hours=h, minutes=74)).isoformat(),
             "textDescription": "Partly Cloudy", "temperature": q(8.0 - h * 0.5), "relativeHumidity": q(81.2),
             "windDirection": q(300), "windSpeed": q(25.0), "windGust": q(50.0 if h == 0 else None),
             "barometricPressure": q((29.90 + 0.07 * h / 3) / 0.00029530), "seaLevelPressure": q(None),
@@ -182,6 +182,13 @@ def route(r):
     if "tile.openstreetmap" in u: return r.fulfill(body=tile_png(), content_type="image/png")
     if "openseamap" in u: return r.fulfill(body=empty_png(), content_type="image/png")
     if "mdapi" in u: return r.fulfill(body=json.dumps({"stations": [{"name": "Seattle"}]}), content_type="application/json")
+    if "product=wind" in u:
+        if "station=8638610" in u:
+            return r.fulfill(body=json.dumps({"error": {"message": "No data was found."}}), content_type="application/json")
+        t = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=8)).strftime("%Y-%m-%d %H:%M")
+        return r.fulfill(body=json.dumps({"metadata": {"id": "8639348", "name": "Money Point"},
+                                          "data": [{"t": t, "s": "7.97", "d": "190.0", "dr": "S", "g": "14.38", "f": "0,0"}]}),
+                         content_type="application/json")
     if "datagetter" in u: return r.fulfill(body=tide_json("hilo" if "interval=hilo" in u else "30"), content_type="application/json")
     if "ndbc" in u: return r.fulfill(body=buoy_txt())
     if "tgftp" in u:
@@ -240,11 +247,11 @@ def main():
         state = page.evaluate("""() => ({
           vessels: MAP.vessels.map(v => [v.mmsi, v.name, v.type, v.class, v.beacon_active]),
           met: MAP.met.map(m => [m.mmsi, m.wind_kn, m.wind_dir, m.air_c, m.pressure_hpa, m.stale]),
-          feed: document.getElementById('feed_ws').textContent + ' | ' + document.getElementById('feed_hub').textContent,
+          feed: [].map.call(document.querySelectorAll('#feeds .src'), function (e) { return e.dataset.src + ':' + e.className.replace('src ', '') + ':' + e.textContent; }).join(' '),
           range: document.getElementById('map_range').textContent,
           tide: document.getElementById('tide_info').innerText,
           weather: document.getElementById('wx_title').textContent + ' | ' + document.getElementById('wx_temp').textContent + ' | ' +
-                   document.getElementById('wx_info').innerText.split(String.fromCharCode(10)).join(' / ') + ' | alert ! shown: ' + !document.getElementById('wx_alert').hidden,
+                   document.getElementById('wx_info').innerText.split(String.fromCharCode(10)).join(' / ') + ' | forecast alert ! shown: ' + !document.getElementById('fc_alert').hidden,
           markers: JSON.stringify(wxMarkers()),
           fc: document.getElementById('fc_info').innerText.slice(0, 300),
         })""")
@@ -265,7 +272,7 @@ def main():
                                      SOG: 20, COG: 900, HEADING: 90, NAVSTAT: 0, NAME: 'X', TYPE: 70}), now);
           const tug = AIS.list(now).filter(v => v.mmsi === 367555000)[0];
           ok(tug && tug.lat === 47.5 && tug.sog === 2 && tug.name === 'TUG ROSE' && tug.ship_type === 52, 'newer AISHub moves it: ' + JSON.stringify(tug));
-          ok(document.getElementById('feed_hub').textContent.indexOf('AISHub · 3 vessels') === 0, 'hub status: ' + document.getElementById('feed_hub').textContent);
+          ok(/^\d+s$/.test(document.querySelector('#feeds [data-src=hub]').textContent) && document.querySelector('#feeds [data-src=hub]').className === 'src ok', 'hub status: ' + document.querySelector('#feeds [data-src=hub]').outerHTML);
           return out;
         }""")
         print("two sources:", "ok" if not hub else hub)
@@ -282,9 +289,22 @@ def main():
         unknown = wx()
         page.evaluate("CFG.wx_obs = ''; panelReset();")
         page.wait_for_timeout(1500)
-        fails = [w for w, ok in ((before, "KBFI, nearest" in before), (chosen, "Weather · Seattle" in chosen and "KSEA ·" in chosen and "nearest" not in chosen),
+        fails = [w for w, ok in ((before, "Weather · Boeing Field" in before), (chosen, "Weather · Seattle" in chosen),
                                  (unknown, "no such NWS station: KXXX" in unknown)) if not ok]
         print("weather station:", "ok" if not fails else fails)
+
+        # ---- the map's wind: the wind station first, then the buoy, then the weather station ----
+        src = lambda: page.evaluate("(function(){var m = wxMarkers(); return [m.wind && m.wind.from, m.wind && Math.round(m.wind.dir), document.getElementById('wx_info').innerText];})()")
+        res = {}
+        for name, js in (("station", "CFG.wx_wind = '8639348';"), ("no sensor", "CFG.wx_wind = '8638610';"),
+                         ("no buoy", "CFG.wx_wind = ''; CFG.wx_buoy = '';")):
+            page.evaluate(js + " panelReset();"); page.wait_for_timeout(1500); res[name] = src()
+        page.evaluate("CFG.wx_buoy = '46088'; CFG.wx_wind = '8639348'; panelReset();"); page.wait_for_timeout(1500)
+        wf = []
+        if not (res["station"][0] == "wind" and res["station"][1] == 190 ): wf.append(res["station"])
+        if not (res["no sensor"][0] == "buoy" and "no wind reported at station 8638610" in res["no sensor"][2]): wf.append(res["no sensor"])
+        if not (res["no buoy"][0] == "obs"): wf.append(res["no buoy"])
+        print("wind priority:", "ok" if not wf else wf)
         page.screenshot(path=str(OUT / "tv_main.png"))
 
         page.keyboard.press("Enter")       # settings

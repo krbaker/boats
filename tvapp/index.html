@@ -24,12 +24,12 @@
 
     <section id="wx_sec" hidden>
       <h2 id="wx_title">Weather</h2>
-      <div class="wx_top"><canvas id="wx_icon" width="72" height="72"></canvas><span id="wx_alert" hidden>!</span><span id="wx_temp"></span></div>
+      <div class="wx_top"><canvas id="wx_icon" width="72" height="72"></canvas><span id="wx_temp"></span></div>
       <div id="wx_info"></div>
     </section>
 
     <section id="fc_sec" class="grow" hidden>
-      <h2 id="fc_title">Marine forecast</h2>
+      <h2 class="fc_head"><span id="fc_title">Marine forecast</span><span id="fc_alert" hidden>!</span></h2>
       <div id="fc_info"></div>
     </section>
 
@@ -47,13 +47,11 @@
 
   <!-- ===================== Right: vessels ===================== -->
   <aside id="right">
-    <div id="feeds">
-      <div class="feed" id="feed_ws"><span class="dot"></span><span class="text"></span></div>
-      <div class="feed" id="feed_hub" hidden><span class="dot"></span><span class="text"></span></div>
-    </div>
     <h2>Vessels <span id="vessel_count" class="muted"></span></h2>
     <div class="hint">Heard in the last 10 minutes, nearest the centre first.</div>
     <div id="vessel_list"></div>
+    <!-- Every source's data age, coloured by how late it is for that source: filled in by showFeed() -->
+    <div id="feeds"></div>
   </aside>
 </div>
 
@@ -86,11 +84,14 @@
           <div><label for="s_wx_zone">NOAA marine forecast zone</label><input id="s_wx_zone" type="text" placeholder="PZZ135" maxlength="6"></div>
           <div><label for="s_wx_buoy">NDBC buoy</label><input id="s_wx_buoy" type="text" placeholder="46088" maxlength="7"></div>
         </div>
-        <label for="s_wx_obs">NWS weather station</label>
-        <input id="s_wx_obs" type="text" placeholder="blank: the nearest to the centre" maxlength="7" autocapitalize="characters" spellcheck="false">
+        <div class="row">
+          <div><label for="s_wx_obs">NWS weather station</label><input id="s_wx_obs" type="text" placeholder="blank: the nearest" maxlength="7" autocapitalize="characters" spellcheck="false"></div>
+          <div><label for="s_wx_wind">NOAA wind station</label><input id="s_wx_wind" type="text" inputmode="numeric" placeholder="8639348" maxlength="7"></div>
+        </div>
         <div class="hint">Station IDs are on tidesandcurrents.noaa.gov, zones on weather.gov/marine, buoys on ndbc.noaa.gov, and weather
-          stations (such as KBFI) on weather.gov under a place's current conditions.
-          Leave the tide station, zone or buoy empty to go without.</div>
+          stations (such as KBFI) on weather.gov under a place's current conditions. A wind station is a
+          tidesandcurrents.noaa.gov station with a wind sensor; the map's wind comes from it first, then the buoy, then the weather station.
+          Leave the tide station, zone, buoy or wind station empty to go without.</div>
       </div>
 
       <div>

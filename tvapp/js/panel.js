@@ -5,9 +5,9 @@
 // components/weather_parse/ndbc.c and nws.c).
 "use strict";
 
-var PANEL = { tide: null, hilo: null, tideName: "", buoy: null, obs: null, obsStation: "", obsName: "", forecast: null, alerts: null, errors: {} };
+var PANEL = { tide: null, hilo: null, tideName: "", buoy: null, wind: null, obs: null, obsStation: "", obsName: "", forecast: null, alerts: null, errors: {}, got: {} };
 var TIDE_PAST_S = 6 * 3600, TIDE_FUTURE_S = 24 * 3600;
-var EVERY = { tide: 6 * 3600, buoy: 10 * 60, obs: 15 * 60, forecast: 30 * 60, alerts: 5 * 60 }, RETRY_S = 5 * 60;
+var EVERY = { tide: 6 * 3600, buoy: 10 * 60, wind: 6 * 60, obs: 15 * 60, forecast: 30 * 60, alerts: 5 * 60 }, RETRY_S = 5 * 60;
 var due = {};
 
 function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
@@ -203,11 +203,30 @@ function fetchBuoy() {
   return getText("https://www.ndbc.noaa.gov/data/realtime2/" + encodeURIComponent(CFG.wx_buoy.toUpperCase()) + ".txt")
     .then(function (t) { PANEL.buoy = parseBuoy(t); });
 }
+// ---- NOAA CO-OPS wind: a tide or met station's 6-minute wind, the freshest of the three ----
+// It answers 200 with {"error": ...} for a station with no wind sensor.
+var KN_MPH = 1.15078;
+function fetchWind() {
+  if (!CFG.wx_wind) return Promise.resolve();
+  return getText("https://api.tidesandcurrents.noaa.gov/api/prod/datagetter?product=wind&date=latest&application=ais_tv" +
+                 "&station=" + encodeURIComponent(CFG.wx_wind) + "&time_zone=gmt&units=english&format=json")
+    .then(JSON.parse).then(function (j) {
+      var d = j.data && j.data[0];
+      if (j.error || !d) throw new Error("no wind reported at station " + CFG.wx_wind);
+      var kn = parseFloat(d.s), dir = parseFloat(d.d), g = parseFloat(d.g);
+      if (!isFinite(kn) || !isFinite(dir)) throw new Error("no wind reported at station " + CFG.wx_wind);
+      PANEL.wind = { name: (j.metadata && j.metadata.name) || CFG.wx_wind, when: tideTime(d.t),
+                     mph: kn * KN_MPH, dir: dir, gust: isFinite(g) ? g * KN_MPH : 0 };
+    });
+}
+
 // ---- Current weather: the nearest NWS station (an airport, usually), and the buoy's water ----
 // As the display does it (firmware/main/weather/weather.c): /points/<lat>,<lon> gives the list of
 // nearby stations, the first is the nearest. Its recent observations give the latest values and
 // the barometer's change over 3 hours.
-var OBS_STALE_S = 3 * 3600, WIND_STALE_S = 3600, WAVE_STALE_S = 3 * 3600;
+// An NWS station reports once an hour, and its report can take a while to be published, so its wind
+// is good for 2 hours; the buoy's (every 10 minutes) for 1, as the display's.
+var OBS_STALE_S = 3 * 3600, CO_WIND_STALE_S = 30 * 60, OBS_WIND_STALE_S = 2 * 3600, WIND_STALE_S = 3600, WAVE_STALE_S = 3 * 3600;
 var obsFor = ""; // the centre the station was looked up for
 function haveCentre() { return !!(CFG.center_lat || CFG.center_lon); }
 
@@ -295,13 +314,16 @@ function fetchObsLatest() {
     .then(JSON.parse).then(function (j) { PANEL.obs = parseObs(j); });
 }
 
-// What the map's edge arrows show: the station's wind (or else the buoy's) and the buoy's waves.
+// What the map's edge arrows show: the wind station's wind, or else the buoy's, or else the NWS
+// station's (hourly, so the stalest); and the buoy's waves.
 function wxMarkers() {
-  var now = Date.now() / 1000, o = PANEL.obs, b = PANEL.buoy, out = { wind: null, wave: null };
-  if (o && o.wind_mph !== undefined && o.wind_dir !== undefined && now - o.wind_when < WIND_STALE_S) {
-    out.wind = { dir: o.wind_dir, mph: o.wind_mph, gust: o.gust_mph || 0 };
+  var now = Date.now() / 1000, o = PANEL.obs, b = PANEL.buoy, w = PANEL.wind, out = { wind: null, wave: null };
+  if (w && now - w.when < CO_WIND_STALE_S) {
+    out.wind = { dir: w.dir, mph: w.mph, gust: w.gust, from: "wind" };
   } else if (b && b.wind_mph && b.wind_dir && now - b.wind_mph.when < WIND_STALE_S) {
-    out.wind = { dir: b.wind_dir.v, mph: b.wind_mph.v, gust: b.gust_mph ? b.gust_mph.v : 0 };
+    out.wind = { dir: b.wind_dir.v, mph: b.wind_mph.v, gust: b.gust_mph ? b.gust_mph.v : 0, from: "buoy" };
+  } else if (o && o.wind_mph !== undefined && o.wind_dir !== undefined && now - o.wind_when < OBS_WIND_STALE_S) {
+    out.wind = { dir: o.wind_dir, mph: o.wind_mph, gust: o.gust_mph || 0, from: "obs" };
   }
   var fresh = function (k) { return b && b[k] && now - b[k].when < WAVE_STALE_S; };
   if (fresh("wave_ft") && fresh("wave_dir")) {
@@ -328,13 +350,13 @@ function trendArrow(change) {
 var iconKey = "";
 function showWeather() {
   var sec = document.getElementById("wx_sec"), el = document.getElementById("wx_info");
-  sec.hidden = !haveCentre() && !CFG.wx_buoy && !CFG.wx_obs;
+  sec.hidden = !haveCentre() && !CFG.wx_buoy && !CFG.wx_obs && !CFG.wx_wind;
   if (sec.hidden) return;
   var now = Date.now() / 1000, o = PANEL.obs, b = PANEL.buoy, v = function (k) { return b && b[k] ? b[k].v : undefined; };
   // "Boeing Field - King County International Airport": the first part is enough.
   document.getElementById("wx_title").textContent = "Weather" + (PANEL.obsName ? " · " + PANEL.obsName.split(" - ")[0] : "");
 
-  // The icon: sun or moon, cloud, rain or snow, grey when the observation is old; a red "!" for an alert.
+  // The icon: sun or moon, cloud, rain or snow, grey when the observation is old.
   var ic = haveCentre() ? SKY.decide(CFG.center_lat, CFG.center_lon, now, o) : null, grey = !!o && now - o.when > OBS_STALE_S;
   var cv = document.getElementById("wx_icon");
   cv.hidden = !ic;
@@ -343,8 +365,6 @@ function showWeather() {
     var key = JSON.stringify(ic) + grey;
     if (key !== iconKey) { SKY.render(cv, ic, grey); iconKey = key; }
   }
-  var alert = (PANEL.alerts || []).some(function (a) { return /Warning|Watch|Advisory/.test(a.event); });
-  document.getElementById("wx_alert").hidden = !alert;
   document.getElementById("wx_temp").textContent = o && o.air_f !== undefined ? Math.round(o.air_f) + "°F" : "";
 
   var rows = [];
@@ -369,11 +389,11 @@ function showWeather() {
     html += '<div class="sunline">' + SUN_SVG + "<span>↑ " + esc(f(rise)) + "</span><span>↓ " + esc(f(set)) + "</span></div>";
   }
   var notes = [];
-  if (o) notes.push(PANEL.obsStation + (PANEL.obsAuto ? ", nearest" : "") + " · " + ago(now - o.when));
   if (PANEL.errors.obs) notes.push(PANEL.errors.obs);
+  if (PANEL.errors.wind) notes.push("Wind station " + CFG.wx_wind + ": " + PANEL.errors.wind);
   if (PANEL.errors.buoy) notes.push("Buoy " + CFG.wx_buoy + ": " + PANEL.errors.buoy);
   if (!o && !PANEL.errors.obs && (haveCentre() || CFG.wx_obs)) notes.push("Loading…");
-  html += '<div class="hint">' + esc(notes.join(" · ")) + "</div>";
+  if (notes.length) html += '<div class="hint">' + esc(notes.join(" · ")) + "</div>"; // only errors, or loading
   el.innerHTML = html;
   if (typeof mapRedraw === "function") mapRedraw(); // the edge arrows
 }
@@ -442,6 +462,7 @@ function showForecast() {
   sec.hidden = !CFG.wx_zone;
   if (!CFG.wx_zone) return;
   document.getElementById("fc_title").textContent = "Marine forecast" + (f ? " · " + f.name : "");
+  document.getElementById("fc_alert").hidden = !(PANEL.alerts || []).some(function (a) { return /Warning|Watch|Advisory/.test(a.event); });
   var html = (PANEL.alerts || []).map(function (a) {
     var bad = /warning/i.test(a.event);
     return '<div class="alert ' + (bad ? "bad" : "warn") + '"><b>' + esc(a.event) + "</b>" +
@@ -455,8 +476,8 @@ function showForecast() {
 }
 
 // ---- Scheduling ----
-var SOURCES = { tide: [fetchTide, showTide], buoy: [fetchBuoy, showWeather], obs: [fetchObs, showWeather], forecast: [fetchForecast, showForecast],
-                alerts: [fetchAlerts, function () { showForecast(); showWeather(); }] };
+var SOURCES = { tide: [fetchTide, showTide], buoy: [fetchBuoy, showWeather], wind: [fetchWind, showWeather], obs: [fetchObs, showWeather], forecast: [fetchForecast, showForecast],
+                alerts: [fetchAlerts, showForecast] };
 
 function panelTick() {
   var now = Date.now() / 1000;
@@ -468,6 +489,7 @@ function panelTick() {
     due[k] = now + RETRY_S; // until it answers
     SOURCES[k][0]().then(function () {
       delete PANEL.errors[k];
+      PANEL.got[k] = Date.now() / 1000; // for the status tiles
       due[k] = Date.now() / 1000 + EVERY[k];
       SOURCES[k][1]();
     }).catch(function (e) {
@@ -479,11 +501,12 @@ function panelTick() {
 
 // Settings changed: start again.
 function panelReset() {
-  PANEL.tide = PANEL.hilo = PANEL.buoy = PANEL.obs = PANEL.forecast = PANEL.alerts = null;
+  PANEL.tide = PANEL.hilo = PANEL.buoy = PANEL.wind = PANEL.obs = PANEL.forecast = PANEL.alerts = null;
   PANEL.tideName = PANEL.obsStation = PANEL.obsName = "";
   PANEL.obsAuto = false;
   obsFor = "";
   PANEL.errors = {};
+  PANEL.got = {};
   due = {};
   showTide(); showWeather(); showForecast();
   panelTick();
