@@ -89,6 +89,7 @@
       <div>
         <h2>Map</h2>
         <label class="check"><input id="s_seamarks" type="checkbox"> OpenSeaMap seamarks over the map</label>
+        <label class="check"><input id="s_adsb" type="checkbox"> Show aircraft (adsb.fi)</label>
         <label for="s_tile_url">Map tiles</label>
         <input id="s_tile_url" type="text" autocapitalize="off" spellcheck="false">
 
@@ -146,6 +147,8 @@
       <div>
         <h2>Map</h2>
         <p><b>OpenSeaMap seamarks</b> Buoys, lights and other seamarks from OpenSeaMap over the map.</p>
+        <p><b>Show aircraft</b> ADS-B aircraft from adsb.fi's open data, every 5 seconds: on the map, and those in view in the list
+          among the vessels. Red when squawking an emergency.</p>
         <p><b>Map tiles</b> The address of the map's tiles, with <code>{z}</code>, <code>{x}</code> and <code>{y}</code> in it.
           OpenStreetMap's if left empty.</p>
         <h2>Labels &amp; filters</h2>
@@ -170,6 +173,7 @@
 <script src="js/sky.js"></script>
 <script src="js/map.js"></script>
 <script src="js/panel.js"></script>
+<script src="js/adsb.js"></script>
 <script src="js/main.js"></script>
 </body>
 </html>

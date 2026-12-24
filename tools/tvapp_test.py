@@ -130,6 +130,18 @@ def tide_json(interval):
     return json.dumps({"predictions": preds})
 
 HUB_URLS = []
+ADSB_URLS = []
+def adsb_json():  # readsb's aircraft.json, as adsb.fi sends it
+    a = lambda hexid, flight, dlat, dlon, alt, gs, trk, cat, **k: dict(hex=hexid, flight=flight, lat=LAT0 + dlat, lon=LON0 + dlon,
+                                                                       alt_baro=alt, gs=gs, track=trk, category=cat, seen_pos=1.2, seen=0.5, **k)
+    return json.dumps({"ac": [
+        a("a1b2c3", "UAL452  ", 0.01, 0.01, 8400, 260.4, 45.0, "A3", r="N452UA", t="B738"),
+        a("a0a0a0", "N911HC  ", -0.01, 0.02, 1200, 95.0, 300.0, "A7"),
+        a("adfeed", "BAD7700 ", 0.02, -0.03, 3500, 180.0, 180.0, "A2", squawk="7700", emergency="general"),
+        a("abcdef", "FARAWAY ", 0.30, 0.0, 30000, 450.0, 90.0, "A5"),               # outside the view: map only
+        a("ab0001", "OLDPOS  ", 0.0, 0.01, 2000, 100.0, 0.0, "A1") | {"seen_pos": 75}, # too old: dropped
+        a("ab0002", "", 0.0, -0.01, "ground", 10.0, 0.0, "C1"),                       # an airport vehicle: dropped
+    ], "now": time.time(), "total": 6})
 def aishub_json():
     now = int(time.time())
     rec = lambda mmsi, t, lat, lon, sog, cog, hdg, name, typ: {
@@ -184,6 +196,8 @@ def route(r):
     if "/stations?limit=1" in u:
         return r.fulfill(body=(FIX / "nws_stations.json").read_text())
     if "/observations?limit=" in u: return r.fulfill(body=obs_json())
+    if "opendata.adsb.fi" in u:
+        ADSB_URLS.append(u); return r.fulfill(body=adsb_json(), content_type="application/json")
     if "data.aishub.net" in u:
         HUB_URLS.append(u); return r.fulfill(body=aishub_json(), content_type="application/json")
     if "tile.openstreetmap" in u: return r.fulfill(body=tile_png(), content_type="image/png")
@@ -329,6 +343,20 @@ def main():
         lab = page.evaluate("""() => { const by = {}; MAP.vessels.forEach(v => by[v.mmsi] = v);
           return [vesselLabel(by[338222333]), vesselLabel(by[366123000])]; }""")
         print("labels:", "ok" if lab[0] == "FISH ON" and lab[1] == "WALLA WALLA\n15.2 kn" else ("FAIL", lab))
+        ac = page.evaluate("""() => ({
+          list: [].map.call(document.querySelectorAll('#vessel_list .v.ac'), e => e.querySelector('b').textContent + '|' + e.querySelector('.alt').textContent +
+                '|' + e.querySelector('.kn').textContent + '|' + e.querySelector('.ty').style.background),
+          map: MAP.aircraft.map(a => a.flight).sort(), count: document.getElementById('vessel_count').textContent,
+          tile: (document.querySelector('#feeds [data-src=adsb]') || {}).className })""")
+        names_l = [x.split("|")[0] for x in ac["list"]]
+        bad = []
+        if sorted(names_l) != ["BAD7700", "N911HC", "UAL452"]: bad.append(("list", ac["list"]))
+        if ac["map"] != ["BAD7700", "FARAWAY", "N911HC", "UAL452"]: bad.append(("map", ac["map"]))
+        if "Aircraft (3)" not in ac["count"]: bad.append(("count", ac["count"]))
+        if not any(x.startswith("BAD7700|3,500 ft|180 kn|") and "224, 36, 43" in x for x in ac["list"]): bad.append(("emergency", ac["list"]))
+        if ac["tile"] != "src ok": bad.append(("tile", ac["tile"]))
+        if not ADSB_URLS or "/lat/" not in ADSB_URLS[0] or "/dist/" not in ADSB_URLS[0]: bad.append(("url", ADSB_URLS[:1]))
+        print("aircraft:", "ok" if not bad else ("FAIL", bad), ADSB_URLS[:1], ac["count"])
         print("names:", "ok" if not names["cut"] and names["px"] < 20 else "FAIL", names)
         page.screenshot(path=str(OUT / "tv_main.png"))
         page.screenshot(path=str(OUT / "tv_main.png"))

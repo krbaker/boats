@@ -7,10 +7,12 @@ the display's web page:
   vectors, aids to navigation, AIS-SART/MOB/EPIRB beacons, SAR aircraft, AIS weather stations, labels and
   filters). It's drawn over OpenStreetMap tiles with OpenSeaMap seamarks, not a map-builder chart set. As on the
   display, a yellow arrow at the edge shows where the wind comes from (mph, and the gust when it's 10 or more above),
-  and a blue one the waves (height and period).
+  and a blue one the waves (height and period). ADS-B aircraft from adsb.fi's open data (Settings → Show aircraft, on by
+  default) are drawn as the web page draws dump1090's: an icon by emitter category along its track, red in an emergency.
 - **Right:** the vessels heard in the last 10 minutes, nearest the centre first, a line each: the country's flag (from
   flagcdn.com), a pictogram of the type on the map's colour for it, the name, speed and distance. Aids to navigation are
-  on the chart only. Under the list is a status tile for each source.
+  on the chart only. Aircraft inside the map's view are mixed in by distance: callsign, altitude, speed and distance.
+  Under the list is a status tile for each source.
 - **Left:**
   - The clock.
   - A NOAA tide station's graph, the last 6 hours and the next 24. Each high and low has its time above and its
@@ -67,6 +69,7 @@ failed with nothing to show ("!"). Grey "…" means it's still loading.
 | Wind station (newest report) | 15 min | 30 min |
 | Weather station (newest observation) | 90 min | 3 h |
 | Forecast (last fetch) | 1 h | 3 h |
+| Aircraft (last adsb.fi answer, asked every 5 s) | 15 s | 1 min |
 
 ## Remote
 
@@ -124,6 +127,7 @@ empty there, because a normal web page isn't allowed to fetch from NOAA's and NW
 | `index.html`, `css/app.css` | The page, laid out for 1920 × 1080 |
 | `js/ais.js` | The AIS decoder and vessel list, a port of `firmware/components/ais/ais.c` and `main/ais/vessel_db.c` |
 | `js/map.js` | The map, a port of the web page's map (`firmware/main/web/index.html`) on web-Mercator tiles, with `ui_map.c`'s wind and wave arrows |
+| `js/adsb.js` | Aircraft from adsb.fi (readsb's `aircraft.json`), kinds and emergencies as `components/adsb_parse` |
 | `js/panel.js` | Tides, current weather, buoy and marine forecast, parsed as `firmware/main/tide/` and `components/weather_parse/` do |
 | `js/sky.js` | Sunrise, sunset, the moon's phase and the weather icon, ports of `astro.c`, `wx.c` and `main/ui/wx_icon_render.c` |
 | `js/main.js` | Settings, the WebSocket and AISHub, the vessel list and the remote |

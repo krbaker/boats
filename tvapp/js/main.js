@@ -6,7 +6,7 @@ var SEAMARK_URL = "https://tiles.openseamap.org/seamark/{z}/{x}/{y}.png";
 var DEFAULTS = {
   ws_url: "", aishub_key: "", center_lat: 0, center_lon: 0, zoom: 13,
   tide_station: "", wx_zone: "", wx_buoy: "", wx_obs: "", wx_wind: "",
-  tile_url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png", seamarks: true,
+  tile_url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png", seamarks: true, adsb: true,
   // As the display's defaults (firmware/main/config/settings.c).
   filter: { label_name: true, label_speed: true, min_len_ft: 0, min_speed_kn: 0, mode: "label", order: "size", include_unknown: true },
 };
@@ -124,7 +124,8 @@ var SRC_ICON = {
   buoy: '<path d="M12 2v4M9 6h6l2 9H7zM4 19c2.5-2 5-2 8 0s5.5 2 8 0"/>',
   wind: '<path d="M3 8h11a3 3 0 1 0-3-3M3 12h16a3 3 0 1 1-3 3M3 16h8"/>',
   wx: '<path d="M10 14.5V4a2 2 0 1 1 4 0v10.5a4 4 0 1 1-4 0z"/><path d="M12 9v7"/>',
-  fc: '<path d="M6 2h9l4 4v16H6z"/><path d="M14 2v5h5M9 12h7M9 16h7"/>'
+  fc: '<path d="M6 2h9l4 4v16H6z"/><path d="M14 2v5h5M9 12h7M9 16h7"/>',
+  adsb: '<path d="M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5z"/>'
 };
 function shortAge(s) {
   if (s < 60) return Math.max(0, Math.round(s)) + "s";
@@ -159,6 +160,8 @@ function showFeed() {
     html += srcTile("wx", since(P.obs && P.obs.when), 90 * 60, 3 * 3600, !!err.obs);
   if (CFG.wx_zone) // fetched every 30 minutes
     html += srcTile("fc", since(got.forecast), 60 * 60, 3 * 3600, !!err.forecast);
+  if (CFG.adsb) // asked every 5 s
+    html += srcTile("adsb", since(ADSB.lastOk / 1000), 15, 60, ADSB.state === "error");
   if (html !== FEED.tiles) { $("feeds").innerHTML = html; FEED.tiles = html; }
 }
 
@@ -239,11 +242,11 @@ function vesselRow(v) {
 // still doesn't fit is taken down a little more on its own, so none is ever cut off.
 var NAME_FIT = { col: 0, px: 20 };
 function fitNames() {
-  var names = $("vessel_list").querySelectorAll(".v b");
+  var names = $("vessel_list").querySelectorAll(".v b"), ship = $("vessel_list").querySelector(".v:not(.ac) b");
   if (!names.length) return;
-  var col = names[0].clientWidth;
+  var col = ship ? ship.clientWidth : 0; // an aircraft's name column is narrower (its altitude has one)
   if (col && col !== NAME_FIT.col) {
-    var cs = getComputedStyle(names[0]), g = document.createElement("canvas").getContext("2d");
+    var cs = getComputedStyle(ship), g = document.createElement("canvas").getContext("2d");
     g.font = "bold 100px " + cs.fontFamily;
     var perChar = g.measureText("ABCDEFGHIJKLMNOPQRSTUVWXYZ").width / 26 / 100; // in ems
     NAME_FIT.col = col;
@@ -257,16 +260,49 @@ function fitNames() {
   }
 }
 
+// ---- Aircraft in the list: top-view pictograms by kind (adsb_kind_t), on blue, or red in an emergency ----
+var AC_ICON = {
+  jet: TYPE_ICON.aircraft,
+  light: '<path d="M11 3h2v4.5h8.5v3H13v5.8l3 1.4V20H8v-2.3l3-1.4v-5.8H2.5v-3H11z"/>',
+  fast: '<path d="M12 2l2 6 7.5 8.5V19L14 17v2l2 1.5V22h-8v-1.5l2-1.5v-2l-7.5 2v-2.5L10 8z"/>',
+  rotor: '<circle cx="12" cy="11" r="3.6"/><path d="M11 13h2v8h-2zM8.5 20h7v1.6h-7z"/><path d="M4 3l16 16M20 3L4 19" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/>',
+  glider: '<path d="M11.2 4h1.6v6h10.2v1.6H12.8V18l2.6 1.2V21H8.6v-1.8l2.6-1.2v-6.4H1V10h10.2z"/>',
+  balloon: '<path d="M12 2a7 7 0 0 1 7 7c0 3.5-3 6-5 7.5h-4C8 15 5 12.5 5 9a7 7 0 0 1 7-7z"/><path d="M9.5 18h5v3.5h-5z"/>',
+  parachute: '<path d="M2 11a10 8 0 0 1 20 0z"/><path d="M2.5 11l9.5 8M21.5 11L12 19M12 11v8" fill="none" stroke="#fff" stroke-width="1.3"/><circle cx="12" cy="20" r="2"/>',
+  uav: '<path d="M6.5 6.5l11 11M17.5 6.5l-11 11" fill="none" stroke="#fff" stroke-width="2.2"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/>' +
+       '<circle cx="6" cy="6" r="3.2"/><circle cx="18" cy="6" r="3.2"/><circle cx="6" cy="18" r="3.2"/><circle cx="18" cy="18" r="3.2"/>'
+};
+function acIcon(kind) {
+  return kind === 1 ? "light" : kind === 6 ? "fast" : kind === 7 ? "rotor" : kind === 8 || kind === 11 ? "glider" :
+         kind === 9 ? "balloon" : kind === 10 ? "parachute" : kind === 12 ? "uav" : "jet";
+}
+function thousands(n) { return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ","); }
+function aircraftRow(a) {
+  return '<div class="v ac"><span class="fl"></span><span class="ty" style="background:' + (a.emergency ? ADSB_EMERG_COLOR : ADSB_COLOR) + '">' +
+    '<svg viewBox="0 0 24 24">' + AC_ICON[acIcon(a.kind)] + "</svg></span><b>" + esc(a.flight || a.reg || a.hex.toUpperCase()) + "</b>" +
+    '<span class="alt">' + (a.ground ? "GND" : a.alt_ft !== undefined ? thousands(a.alt_ft) + " ft" : "") + '</span><span class="kn">' +
+    (a.gs_kn >= 0.5 ? Math.round(a.gs_kn) + " kn" : "") + '</span><span class="nm">' + (isFinite(a.nm) ? a.nm.toFixed(a.nm < 10 ? 2 : 1) + " nm" : "—") + "</span></div>";
+}
+// Inside the map's view (not merely near it): only those go in the list.
+function inView(lat, lon) {
+  var p = mapProject(lat, lon);
+  return p[0] >= 0 && p[1] >= 0 && p[0] <= MAP.w && p[1] <= MAP.h;
+}
+
 function refresh() {
   var now = Date.now(), all = AIS.list(now);
   MAP.vessels = all;
   MAP.met = AIS.metList(now);
+  MAP.aircraft = CFG.adsb ? adsbList(now) : [];
   mapRedraw();
   var list = all.filter(function (v) { return v.age_s < 600 && !isAton(v); }); // buoys and beacons are on the chart only
+  var planes = MAP.aircraft.filter(function (a) { return inView(a.lat, a.lon); });
+  list = list.concat(planes);
   list.forEach(function (v) { v.nm = nmFrom(v.lat, v.lon); });
   list.sort(function (a, b) { return a.nm - b.nm; });
-  $("vessel_count").textContent = list.length ? "(" + list.length + ")" : "";
-  $("vessel_list").innerHTML = list.length ? list.slice(0, 40).map(vesselRow).join("") :
+  var ships = list.length - planes.length;
+  $("vessel_count").textContent = (ships ? "(" + ships + ")" : "") + (planes.length ? " · Aircraft (" + planes.length + ")" : "");
+  $("vessel_list").innerHTML = list.length ? list.slice(0, 40).map(function (v) { return v.mmsi ? vesselRow(v) : aircraftRow(v); }).join("") :
     '<div class="hint">' + (CFG.ws_url || CFG.aishub_key ? "None heard yet." : "No AIS source: press OK to set one.") + "</div>";
   fitNames();
   showFeed();
@@ -296,6 +332,7 @@ function setFocus(i) {
 function openSettings() {
   FIELDS.forEach(function (k) { $("s_" + k).value = CFG[k] === 0 && /center/.test(k) ? "" : CFG[k]; });
   $("s_seamarks").checked = CFG.seamarks;
+  $("s_adsb").checked = CFG.adsb;
   FILTER_FIELDS.forEach(function (k) {
     var e = $("s_" + k);
     if (e.type === "checkbox") e.checked = CFG.filter[k]; else e.value = CFG.filter[k];
@@ -331,6 +368,7 @@ function saveFromForm() {
   CFG.wx_wind = wind;
   CFG.tile_url = $("s_tile_url").value.trim() || DEFAULTS.tile_url;
   CFG.seamarks = $("s_seamarks").checked;
+  CFG.adsb = $("s_adsb").checked;
   FILTER_FIELDS.forEach(function (k) {
     var e = $("s_" + k);
     CFG.filter[k] = e.type === "checkbox" ? e.checked : e.classList.contains("stepper") ? parseInt(e.value, 10) || 0 : e.value;
@@ -342,6 +380,7 @@ function saveFromForm() {
   if (before.aishub_key !== CFG.aishub_key || before.center_lat !== CFG.center_lat || before.center_lon !== CFG.center_lon) hubRestart();
   if (before.tide_station !== CFG.tide_station || before.wx_zone !== CFG.wx_zone || before.wx_buoy !== CFG.wx_buoy || before.wx_obs !== CFG.wx_obs || before.wx_wind !== CFG.wx_wind ||
       before.center_lat !== CFG.center_lat || before.center_lon !== CFG.center_lon) panelReset(); // the weather station follows the centre
+  if (before.adsb !== CFG.adsb) adsbRestart();
   if (before.tile_url !== CFG.tile_url || before.seamarks !== CFG.seamarks) { MAP.tiles = {}; MAP.tileOrder = []; }
   $("attrib_sea").hidden = !CFG.seamarks;
   showLeftEmpty();
@@ -446,6 +485,7 @@ function init() {
   $("s_forget").onclick = function () { AIS.forget(); refresh(); msg("Forgot all vessels."); };
   $("attrib_sea").hidden = !CFG.seamarks;
   mapInit();
+  adsbRestart();
   panelInit();
   showLeftEmpty();
   feedConnect();

@@ -5,7 +5,7 @@
 
 var MAP = {
   zoom: 13, cx: 0, cy: 0,  // tile zoom level, centre in Mercator metres
-  vessels: [], met: [],
+  vessels: [], met: [], aircraft: [],
   tiles: {}, tileOrder: [],
   w: 0, h: 0, ctx: null, queued: false,
 };
@@ -15,7 +15,7 @@ var STALE_MOVING_S = 180, STALE_SLOW_S = 420, SLOW_KN = 2;
 // Hulls are true to scale at the display's 2 nm zoom (9.26 m a pixel) and closer.
 var HULL_TRUE_M_PER_PX = 2 * 2 * 1852 / 800;
 var MARK = { green: "#2E9E4F", red: "#D8343A", yellow: "#F2C230", black: "#1A1A1A", magenta: "#C0289A", white: "#ffffff" };
-var SAR_COLOR = "#FF8A1F", DARK = "#101010";
+var SAR_COLOR = "#FF8A1F", ADSB_COLOR = "#6D8BB0", ADSB_EMERG_COLOR = "#E0242B", DARK = "#101010";
 var LABEL_FONT = 18, LABEL_LINE = 22; // bigger than the web page's: read from across a room
 
 // Older TVs' browsers have no roundRect.
@@ -62,6 +62,7 @@ function mapView() {
   var r = Math.min(MAP.w, MAP.h) / 2 * mPerPx() / 1852;
   document.getElementById("map_range").textContent =
     (r < 1 ? r.toFixed(2).replace(/0$/, "") : r < 10 ? r.toFixed(1).replace(/\.0$/, "") : r.toFixed(0)) + " nm";
+  if (typeof adsbSoon === "function") adsbSoon(); // the aircraft for the new view
   mapRedraw();
 }
 
@@ -142,6 +143,16 @@ function pBar(x1, y1, x2, y2, w, color) {
   return pPoly([[x1 + nx, y1 + ny], [x2 + nx, y2 + ny], [x2 - nx, y2 - ny], [x1 - nx, y1 - ny]], color);
 }
 
+// Aeroplane parts, nose up: a fuselage, a pair of (swept) wings, a pair of engine pods.
+function pFuselage(y0, y1, w, c) { return pPoly([[0, y0], [w / 2, y0 + w], [w / 2, y1], [-w / 2, y1], [-w / 2, y0 + w]], c); }
+function pWingPair(root, y0, y1, span, sweep, chord, c) {
+  return [pPoly([[root, y0], [span, y0 + sweep], [span, y0 + sweep + chord], [root, y1]], c),
+          pPoly([[-root, y0], [-root, y1], [-span, y0 + sweep + chord], [-span, y0 + sweep]], c)];
+}
+function pPods(x, y0, y1, w, c) {
+  return [pPoly([[x - w / 2, y0], [x + w / 2, y0], [x + w / 2, y1], [x - w / 2, y1]], c),
+          pPoly([[-x - w / 2, y0], [-x + w / 2, y0], [-x + w / 2, y1], [-x - w / 2, y1]], c)];
+}
 // Move the parts to (x, y), turning the polygons by deg (rectangles and circles only move).
 function partsPlace(parts, deg, x, y) {
   var a = deg * Math.PI / 180, s = Math.sin(a), c = Math.cos(a);
@@ -243,11 +254,10 @@ function line(g, a, b, color, w, opa, dash) {
   g.globalAlpha = 1;
 }
 
-// A dashed course vector: where it will be in `minutes`, at most maxPx long.
 // A dashed line to where the vessel will be in `minutes` at its speed and course, true to the map's
-// scale (only kept from running absurdly far off screen).
-function drawVector(g, x, y, deg, kn, minutes, color, opa) {
-  var len = Math.min(kn * 1852 * minutes / 60 / mPerPx(), 4000), a = deg * Math.PI / 180;
+// scale (only kept from running absurdly far off screen, or to maxPx if given).
+function drawVector(g, x, y, deg, kn, minutes, color, opa, maxPx) {
+  var len = Math.min(kn * 1852 * minutes / 60 / mPerPx(), maxPx || 4000), a = deg * Math.PI / 180;
   var b = [x + Math.sin(a) * len, y - Math.cos(a) * len];
   line(g, [x, y], b, MARK.white, 2 + 2 * HALO_PX, opa * 0.85, [8, 6]);
   line(g, [x, y], b, color, 2, opa, [8, 6]);
@@ -332,6 +342,43 @@ function drawVessel(g, v, x, y, opa) {
 }
 
 // A weather station: a wind barb (speed to the nearest 5 kn, feathers on the right in the north) and an open circle.
+// An ADS-B aircraft's icon by kind (adsb_kind_t), nose up: {parts, turns, extent}. As the web page's.
+function adsbParts(kind, c) {
+  var k;
+  switch (kind) {
+    case 1: return { turns: true, extent: 14, parts: [pFuselage(-11, 9, 4, c), pPoly([[-13, -5], [13, -5], [13, -1], [-13, -1]], c),
+      pPoly([[-5, 6], [5, 6], [5, 9], [-5, 9]], c), pBar(-5, -11, 5, -11, 2, c)] };
+    case 2: return { turns: true, extent: 15, parts: [pFuselage(-14, 11, 4.5, c)].concat(pWingPair(2, -3, 2, 12, 6, 2, c),
+      pPods(3.8, 3, 8, 2.6, c), pWingPair(1, 8.5, 11, 6, 3, 1.5, c)) };
+    case 3: case 4: k = kind === 4 ? 1.12 : 1;
+      return { turns: true, extent: 19 * k, parts: [pFuselage(-17 * k, 15 * k, 5 * k, c)].concat(pWingPair(2.5 * k, -5 * k, 1.5 * k, 17 * k, 9 * k, 2.5 * k, c),
+        pPods(7.5 * k, -4 * k, 1 * k, 2.6 * k, c), pWingPair(1.5 * k, 10 * k, 13 * k, 7 * k, 4 * k, 2 * k, c)) };
+    case 5: return { turns: true, extent: 24, parts: [pFuselage(-21, 18, 6.5, c)].concat(pWingPair(3.2, -6, 2.5, 22, 12, 3, c),
+      pPods(8, -5.5, -0.5, 3, c), pPods(15, -1, 4, 3, c), pWingPair(2, 12, 16, 9.5, 4.5, 2.5, c)) };
+    case 6: return { turns: true, extent: 17, parts: [pPoly([[0, -12], [11, 8], [-11, 8]], c), pFuselage(-17, 11, 4, c)] };
+    case 7: return { turns: true, extent: 16, parts: [pCircle(0, 0, 5.5, c), pBar(0, 3, 0, 15, 2.5, c), pBar(-3.5, 14, 3.5, 14, 2, c),
+      pBar(-11, -11, 11, 11, 2, c), pBar(11, -11, -11, 11, 2, c)] };
+    case 8: return { turns: true, extent: 19, parts: [pFuselage(-8, 11, 3, c), pBar(-19, -2, 19, -2, 3, c), pBar(-5, 10, 5, 10, 2, c)] };
+    case 9: return { turns: false, extent: 14, parts: [pCircle(0, -4, 9, c), pBar(-6, 2, -2, 8, 1.5, c), pBar(6, 2, 2, 8, 1.5, c), pRect(-3, 8, 3, 12, c)] };
+    case 10: return { turns: false, extent: 13, parts: [pPoly([[-10, -1], [-8, -7], [-3, -10], [3, -10], [8, -7], [10, -1]], c),
+      pBar(-9, -1, -1, 7, 1.5, c), pBar(9, -1, 1, 7, 1.5, c), pCircle(0, 9, 3, c)] };
+    case 11: return { turns: true, extent: 15, parts: [pPoly([[0, -8], [15, 5], [-15, 5]], c), pBar(0, -8, 0, 8, 2, c)] };
+    case 12: return { turns: false, extent: 13, parts: [pBar(-8, -8, 8, 8, 2.5, c), pBar(8, -8, -8, 8, 2.5, c), pRect(-3, -3, 3, 3, c),
+      pCircle(-8, -8, 3.5, c), pCircle(8, -8, 3.5, c), pCircle(8, 8, 3.5, c), pCircle(-8, 8, 3.5, c)] };
+    default: return { turns: true, extent: 14, parts: [pFuselage(-14, 11, 5, c)].concat(pWingPair(2.5, -4, 2, 13, 5, 2.5, c),
+      pWingPair(1.5, 6.5, 9.5, 6, 3, 2, c)) };
+  }
+}
+
+// An aircraft: its icon along its track (blue; red in an emergency), and where it'll be in a minute.
+function drawAdsb(g, a, x, y, opa) {
+  var color = a.emergency ? ADSB_EMERG_COLOR : ADSB_COLOR;
+  if (a.track !== undefined && a.gs_kn >= HEADING_MIN_KN) drawVector(g, x, y, a.track, a.gs_kn, 1, color, opa, 60);
+  var s = adsbParts(a.kind, color);
+  drawParts(g, partsPlace(s.parts, s.turns && a.track !== undefined ? a.track : 0, x, y), false, opa);
+  return s.extent;
+}
+
 function drawMet(g, m, x, y) {
   var opa = m.stale ? 0.5 : 1, R = 6;
   if (m.wind_kn !== undefined) {
@@ -377,6 +424,15 @@ function vesselLabel(v) {
   return [name, f.label_speed && v.sog >= HEADING_MIN_KN ? v.sog.toFixed(1) + " kn" : ""].filter(Boolean).join("\n");
 }
 
+// Callsign (or registration, or address), and the squawk in an emergency; altitude and speed.
+function adsbLabel(a) {
+  var f = CFG.filter, name = "";
+  if (f.label_name || a.emergency) name = (a.flight || a.reg || a.hex) + (a.emergency && a.squawk ? " " + a.squawk : "");
+  var l2 = [a.ground ? "GND" : a.alt_ft !== undefined ? a.alt_ft + " ft" : "",
+            f.label_speed && a.gs_kn >= HEADING_MIN_KN ? Math.round(a.gs_kn) + " kn" : ""].filter(Boolean).join(", ");
+  return [name, l2].filter(Boolean).join("\n");
+}
+
 function passesFilter(v) {
   var f = CFG.filter;
   if (isAton(v) || isAircraft(v) || isBeacon(v)) return true; // the filters are for vessels
@@ -417,12 +473,16 @@ function mapDraw() {
       (stale ? 0 : v.sog >= HEADING_MIN_KN ? 2 : 1) * 1e6 + prio;
     placed.push({ v: v, prio: prio, layer: layer, labelled: pass, opa: stale ? 0.5 : 1 });
   });
+  MAP.aircraft.forEach(function (a) { // over the vessels, lowest first; emergencies on top of everything
+    var prio = a.emergency ? 1e6 : -100000 - (a.alt_ft || 0) / 1000 - (a.stale ? 1000 : 0);
+    placed.push({ a: a, prio: prio, layer: (a.emergency ? 4e6 : 3e6) + prio, labelled: true, opa: a.stale ? 0.5 : 1 });
+  });
   placed.sort(function (p, q) { return p.layer - q.layer; });
   placed.forEach(function (p) {
-    var xy = mapProject(p.v.lat, p.v.lon);
+    var t = p.v || p.a, xy = mapProject(t.lat, t.lon);
     if (!on(xy[0], xy[1])) return;
     p.x = xy[0]; p.y = xy[1];
-    p.extent = drawVessel(g, p.v, p.x, p.y, p.opa);
+    p.extent = p.v ? drawVessel(g, p.v, p.x, p.y, p.opa) : drawAdsb(g, p.a, p.x, p.y, p.opa);
   });
 
   // Labels, most important first, each only where it doesn't overlap one already placed.
@@ -433,7 +493,7 @@ function mapDraw() {
   placed.filter(function (p) { return p.x !== undefined && p.labelled; })
     .sort(function (p, q) { return q.prio - p.prio; })
     .forEach(function (p) {
-      var text = vesselLabel(p.v);
+      var text = p.v ? vesselLabel(p.v) : adsbLabel(p.a);
       if (!text) return;
       var lines = text.split("\n");
       var w = Math.max.apply(null, lines.map(function (l) { return g.measureText(l).width; })) + 10, h = lines.length * LABEL_LINE + 4;

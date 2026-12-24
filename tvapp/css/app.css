@@ -81,6 +81,7 @@ h2.fc_head { display:flex; align-items:center; overflow:visible; }
 .v .ty svg { width:24px; height:24px; fill:#fff; }
 .v b { flex:1 1 auto; min-width:0; overflow:hidden; } /* sized by fitNames() to fit a 20-character name */
 .v .kn { width:72px; flex:none; text-align:right; color:var(--muted); font-size:18px; }
+.v .alt { width:92px; flex:none; text-align:right; color:var(--muted); font-size:18px; }
 .v .nm { width:78px; flex:none; text-align:right; }
 
 /* ---- Settings ---- */
