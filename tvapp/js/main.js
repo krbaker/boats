@@ -172,20 +172,46 @@ function nmFrom(lat, lon) {
 
 // ---- The vessel list: a line each, flag, type, name, speed and distance ----
 // A white pictogram for the type on the map's colour for it (SAR aircraft and AIS-SART/MOB/EPIRB their own).
-var H = '<path d="M2 15h20l-3.5 5h-13z"/>'; // a hull, side on
+// Side views, bow to the right, white on the type's colour. Even-odd fill cuts the windows.
 var TYPE_ICON = {
-  cargo: H + '<path d="M4 10h4.5v4H4zM9.5 10H14v4H9.5zM9.5 5.5H14v3.5H9.5zM15 7.5h4.5V14H15z"/>',
-  tanker: H + '<path d="M3 11.5h3.5a2 2 0 0 1 0-.5 2.5 2.5 0 0 1 5 0 2.5 2.5 0 0 1 5 0h0V14H3zM17 7h3v7h-3z"/>',
-  passenger: H + '<path d="M4 10.5h16V14H4zM6.5 6.5h11v3h-11zM10.5 2.5h3v3h-3z"/>',
-  sailing: '<path d="M11 1.5h1.4v13H11zM12.4 2.5L20 14h-7.6zM10 5.5L4 14h6z"/><path d="M3 15.5h18l-3 4.5H6z"/>',
-  pleasure: H + '<path d="M7 14l3.5-4.5H17l1.5 4.5z"/>',
-  fishing: '<path d="M1.5 12c3.5-6 10.5-6.5 15 0-4.5 6.5-11.5 6-15 0zM16 12l6.5-5v10z"/>',
-  tug: H + '<path d="M6 8.5h8V14H6zM15 11h4.5v3H15zM8 4h2.5v4H8z"/>',
-  hsc: '<path d="M6 14h16l-4 4.5H8.5zM9.5 14l3-3.5h6l2 3.5z"/><path d="M1.5 11.5h5M1 14.5h3.5M2 17.5h4" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/>',
-  service: H + '<path d="M6.5 14l2-5h7l2 5zM11 4.5h2V8.5h-2z"/><path d="M7 3.5l2 1.5M17 3.5l-2 1.5" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/>',
+  // Container ship: long hull, raked bow, containers stacked high, bridge tower aft.
+  cargo: '<path d="M1 14h22l-2.6 5H3.2z"/><path d="M2.2 4.5h3.6v1.4H2.2zM2.8 5.9h2.4V14H2.8z"/>' +
+         '<path d="M6.6 10h4v3.6h-4zM11.2 10h4v3.6h-4zM15.8 10h4v3.6h-4zM6.6 6.2h4v3.3h-4zM11.2 6.2h4v3.3h-4zM15.8 7.8h4v1.7h-4z"/>',
+  // Tanker: deep hull, flat deck with a pipe run and manifold mast, small bridge and funnel aft.
+  tanker: '<path d="M1 11.5h22l-2.2 7.5H3z"/><path d="M2.2 6h4v5.5h-4zM3 3.8h1.6V6H3z"/><path d="M7.5 9.8h13.5v1.2H7.5zM13.4 7h1.2v2.8h-1.2z"/>',
+  // Ferry: high boxy superstructure the length of the ship, rows of windows, a funnel.
+  passenger: '<path d="M1.5 14h21l-2.4 5H3.8z"/>' +
+    '<path fill-rule="evenodd" d="M3 9.2h16.5l2 4.8H3zM5 10.6h2v1.6H5zM8.2 10.6h2v1.6H8.2zM11.4 10.6h2v1.6h-2zM14.6 10.6h2v1.6h-2z"/>' +
+    '<path fill-rule="evenodd" d="M5 5.6h12.5l1.4 3.6H5zM7 6.8h1.8v1.3H7zM10 6.8h1.8v1.3H10zM13 6.8h1.8v1.3H13z"/><path d="M9.5 2.4h2.8v3.2H9.5z"/>',
+  // Sloop: a tall mast, mainsail and jib, a short hull.
+  sailing: '<path d="M11.2 1.5h1.3v13.2h-1.3zM10.4 3L4 13.8h6.4zM13.3 4l6.9 9.8h-6.9z"/><path d="M3 15.2h18.5l-3 4H6.2z"/>',
+  // Motor yacht, bow up as it planes: sleek hull, swept cabin and windscreen.
+  pleasure: '<g transform="rotate(-10 12 15)"><path d="M1.5 14h21.5l-3.5 4.5H4z"/><path fill-rule="evenodd" d="M5 14l1.5-3.6h7.5l4.5 3.6zM8 11.4h4.5l2.3 1.8H8z"/></g>',
+  // Trawler: wheelhouse forward, a mast with outrigger booms, gallows aft.
+  fishing: '<path d="M2 13.5h19.5l1.5-2-1.5 7.5H4.5z"/><path fill-rule="evenodd" d="M14 8.5h5v5h-5zM15.2 9.6h2.6v1.6h-2.6z"/>' +
+           '<path d="M9.8 2.5h1.3v11H9.8zM3.5 10h1.2v3.5H3.5z"/><path d="M10.4 3.5L3 9M10.4 3.5L18 2.2" fill="none" stroke="#fff" stroke-width="1.2"/>',
+  // Tug: short and high, a big wheelhouse with wide windows, low towing deck aft, fendered bow.
+  tug: '<path d="M4 13.5h15c2 0 3.5.6 3.5 2l-1.8 3.5H7z"/><path d="M8.5 9h9.5v4.5H8.5z"/>' +
+       '<path fill-rule="evenodd" d="M10 4.8h7v4.2h-7zM11 5.8h2.2v1.8H11zM13.8 5.8h2.2v1.8h-2.2z"/><path d="M11.5 2.2h2v2.6h-2zM5 10.8h1.2v2.7H5z"/>',
+  // Fast ferry / catamaran, bow up, spray lines astern.
+  hsc: '<g transform="rotate(-5 13 14)"><path fill-rule="evenodd" d="M6 8.5h10.5l5.5 4.5H5zM8 9.8h2.4v1.6H8zM11.2 9.8h2.4v1.6h-2.4zM14.4 9.8h2.2l1.8 1.6h-4z"/>' +
+       '<path d="M4 13.5h19l-2.2 2.5H5.2zM5.5 16h5.5l-.8 2.8H6.2zM15.5 16h5.5l-.8 2.8h-4z"/></g>' +
+       '<path d="M1 10.5h3M.8 13.5h2.4M1 16.5h3" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/>',
+  // Pilot, port tender, law enforcement: a patrol boat with a radar mast and light.
+  service: '<path d="M1.5 14h21l-3 4.5H4z"/><path fill-rule="evenodd" d="M8 9.5h8.5l2.5 4.5H7zM9.3 10.6h2.2v1.6H9.3zM12.3 10.6h2.2v1.6h-2.2z"/>' +
+           '<path d="M11.4 5h1.2v4.5h-1.2zM8.8 6h6.4v1H8.8zM10.9 3h2.2v1.9h-2.2z"/><path d="M3 12.2h2.6v1.8H3z"/>',
+  // Search and rescue: a lifebuoy.
+  sar: '<path fill-rule="evenodd" d="M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18zm0 4.5a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9z"/>' +
+       '<path d="M10.6 3.1h2.8v4.6h-2.8zM10.6 16.3h2.8v4.6h-2.8zM3.1 10.6h4.6v2.8H3.1zM16.3 10.6h4.6v2.8h-4.6z" fill="#000" fill-opacity=".35"/>',
+  // Warship: sharp raked hull, stepped grey superstructure, a gun turret forward with its barrel.
+  military: '<path d="M1 14h22.5l-4.5 4.5H3z"/><path d="M6 10.5h8v3.5H6zM8 7.5h4.5v3H8zM10 3h1v4.5h-1zM8.6 4.6h3.8v.9H8.6z"/>' +
+            '<path d="M15.5 11.6h3.2l.8 2.4h-4.8z"/><path d="M18.5 12.2l4-1.4" fill="none" stroke="#fff" stroke-width="1.1"/>',
+  // Dredger / diving / other working vessels: a crane on deck.
+  work: '<path d="M1.5 14h21l-2.5 4.5H4z"/><path d="M3 9h5v5H3z"/><path d="M11 14V6.5M11 6.5l9.5 3M20.5 9.5v3" fill="none" stroke="#fff" stroke-width="1.5"/><path d="M9.6 12.5h2.8V14H9.6z"/>',
   aircraft: '<path d="M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5z"/>',
   beacon: '<circle cx="12" cy="12" r="8" fill="none" stroke="#fff" stroke-width="2.4"/><path d="M6.3 6.3l11.4 11.4M17.7 6.3L6.3 17.7" fill="none" stroke="#fff" stroke-width="2.4"/>',
-  other: H + '<path d="M8 14V9.5h7V14z"/>'
+  // Unknown: a plain small boat.
+  other: '<path d="M2 14h20l-3.5 4.5H5.5z"/><path d="M8 14V10h6.5l1.5 4z"/>'
 };
 function typeIcon(v) {
   var t = v.ship_type || 0;
@@ -193,7 +219,7 @@ function typeIcon(v) {
   if (isAircraft(v)) return ["aircraft", SAR_COLOR];
   var k = t >= 70 && t <= 79 ? "cargo" : t >= 80 && t <= 89 ? "tanker" : t >= 60 && t <= 69 ? "passenger" : t === 36 ? "sailing" :
           t === 37 ? "pleasure" : t === 30 ? "fishing" : t === 31 || t === 32 || t === 52 ? "tug" : t >= 40 && t <= 49 ? "hsc" :
-          t >= 50 && t <= 59 ? "service" : "other";
+          t === 51 ? "sar" : t === 35 ? "military" : t === 33 || t === 34 ? "work" : t >= 50 && t <= 59 ? "service" : "other";
   return [k, shipColor(t)];
 }
 // Flags from flagcdn.com, as mapbuilder/make_flags.py takes them for the display's card; none for an unknown MID.
@@ -205,7 +231,7 @@ function vesselRow(v) {
   var ic = typeIcon(v);
   return '<div class="v">' + flagImg(v) + '<span class="ty" style="background:' + ic[1] + '" title="' + esc(v.type || "") + '">' +
     '<svg viewBox="0 0 24 24">' + TYPE_ICON[ic[0]] + "</svg></span><b>" + esc(v.name || v.mmsi) + '</b><span class="kn">' +
-    (v.sog !== undefined ? v.sog.toFixed(v.sog < 100 ? 1 : 0) + " kn" : "") + '</span><span class="nm">' + (isFinite(v.nm) ? v.nm.toFixed(v.nm < 10 ? 2 : 1) + " nm" : "—") + "</span></div>";
+    (v.sog >= 0.5 ? v.sog.toFixed(v.sog < 100 ? 1 : 0) + " kn" : "") + '</span><span class="nm">' + (isFinite(v.nm) ? v.nm.toFixed(v.nm < 10 ? 2 : 1) + " nm" : "—") + "</span></div>";
 }
 
 // Every name in one size, the one that fits AIS's longest (20 characters) in the name column: 20 of
