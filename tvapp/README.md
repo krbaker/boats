@@ -10,6 +10,10 @@ the display's web page:
   and a blue one the waves (height and period). ADS-B aircraft from adsb.fi's open data (Settings → Show aircraft, on by
   default) are drawn as the web page draws dump1090's: an icon by emitter category along its track, red in an emergency.
   Between reports each is moved on along its track at its ground speed (up to 20 s), redrawn twice a second.
+  With an adsb.lol API key (Settings; free from https://www.adsb.lol/mmb) airline flights get their route from adsb.lol's
+  route lookup: the destination after the callsign in the list ("UAL452 →DEN") and the whole route in the details. Each
+  callsign is looked up once (batches of up to 20, every 10 s at most) and kept for 2 hours; routes adsb.lol marks
+  implausible are left out.
 - **Right:** the vessels heard in the last 10 minutes, nearest the centre first, a line each: a pictogram of the type
   on the map's colour for it, the name, speed, distance, and the country's flag (from flagcdn.com) at the right. Aids to navigation are
   on the chart only. Aircraft inside the map's view are mixed in by distance: the flag of the country its ICAO address
@@ -76,15 +80,18 @@ failed with nothing to show ("!"). Grey "…" means it's still loading.
 
 ## Remote
 
-| Key | On the map | In Settings |
-|---|---|---|
-| ◀ ▲ ▼ ▶ | Move the map a quarter of the screen | ▲ ▼ move between fields; ◀ ▶ change numbers and choices, or move to the field beside |
-| CH + / CH − (or ⏩ / ⏪) | Zoom in / out | |
-| ▶❚❚ | Back to the centre position | |
-| OK | Open Settings | Tick a box, press a button, or open the keyboard for a text field |
-| Back | Leave the app | Close without saving |
+| Key | On the map | Picking from the list | In Settings |
+|---|---|---|---|
+| ◀ ▲ ▼ ▶ | Move the map a quarter of the screen | ▲ ▼ pick the one above / below; ◀ back to the map | ▲ ▼ move between fields; ◀ ▶ change numbers and choices, or move to the field beside |
+| CH + / CH − (or ⏩ / ⏪) | Zoom in / out | Zoom in / out | |
+| ▶❚❚ | Back to the centre position | Back to the map, at the centre | |
+| OK | Short press: pick from the list (the nearest first). Hold: open Settings | Show / hide the details in its row | Tick a box, press a button, or open the keyboard for a text field |
+| Back | Leave the app | Hide the details, then back to the map | Close without saving |
 
-On a computer the keyboard stands in: arrows, `+`/`-`, `0`, Enter and Esc.
+The picked vessel or aircraft has a yellow outline in the list and a yellow ring on the map, which centres on it and
+follows it. Left alone for two minutes, picking ends and the map goes back to where it was.
+
+On a computer the keyboard stands in: arrows, `+`/`-`, `0`, Enter (held for Settings) and Esc.
 
 Settings opens by itself the first time. The settings (AIS sources, centre position, tide station, forecast zone,
 buoy, map tiles and the label and filter options, which work like the display's) are kept on the TV. So are the names,

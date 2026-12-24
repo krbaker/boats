@@ -5,7 +5,7 @@
 
 var MAP = {
   zoom: 13, cx: 0, cy: 0,  // tile zoom level, centre in Mercator metres
-  vessels: [], met: [], aircraft: [],
+  vessels: [], met: [], aircraft: [], sel: null, // sel: the one picked in the list ("v" + MMSI or "a" + ICAO address)
   tiles: {}, tileOrder: [],
   w: 0, h: 0, ctx: null, queued: false,
 };
@@ -483,6 +483,13 @@ function mapDraw() {
     if (!on(xy[0], xy[1])) return;
     p.x = xy[0]; p.y = xy[1];
     p.extent = p.v ? drawVessel(g, p.v, p.x, p.y, p.opa) : drawAdsb(g, p.a, p.x, p.y, p.opa);
+  });
+  // The one picked in the list: a yellow ring round it, over everything but the labels.
+  if (MAP.sel) placed.forEach(function (p) {
+    if (p.x === undefined || (p.v ? "v" + p.v.mmsi : "a" + p.a.hex) !== MAP.sel) return;
+    var r = Math.max(p.extent, 12) + 10;
+    ring(g, p.x, p.y, r, DARK, 7, 0.8);
+    ring(g, p.x, p.y, r, "#F5D33F", 4, 1);
   });
 
   // Labels, most important first, each only where it doesn't overlap one already placed.

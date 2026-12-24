@@ -42,8 +42,8 @@
   <main id="map_wrap">
     <canvas id="map_canvas"></canvas>
     <div id="map_zoom"><span id="map_range">–</span></div>
-    <div id="keys">◀ ▲ ▼ ▶ move · CH + / − zoom · ▶❚❚ back to centre · OK settings</div>
-    <div id="attrib">© OpenStreetMap contributors<span id="attrib_sea"> · © OpenSeaMap</span></div>
+    <div id="keys"></div>
+    <div id="attrib">© OpenStreetMap contributors<span id="attrib_sea"> · © OpenSeaMap</span><span id="attrib_routes" hidden> · Routes: adsb.lol (ODbL)</span></div>
   </main>
 
   <!-- ===================== Right: vessels ===================== -->
@@ -90,6 +90,8 @@
         <h2>Map</h2>
         <label class="check"><input id="s_seamarks" type="checkbox"> OpenSeaMap seamarks over the map</label>
         <label class="check"><input id="s_adsb" type="checkbox"> Show aircraft (adsb.fi)</label>
+        <label for="s_adsblol_key">adsb.lol API key (aircraft routes)</label>
+        <input id="s_adsblol_key" type="text" autocapitalize="off" spellcheck="false">
         <label for="s_tile_url">Map tiles</label>
         <input id="s_tile_url" type="text" autocapitalize="off" spellcheck="false">
 
@@ -149,6 +151,8 @@
         <p><b>OpenSeaMap seamarks</b> Buoys, lights and other seamarks from OpenSeaMap over the map.</p>
         <p><b>Show aircraft</b> ADS-B aircraft from adsb.fi's open data, every 5 seconds: on the map, and those in view in the list
           among the vessels. Red when squawking an emergency.</p>
+        <p><b>adsb.lol API key</b> With one (free from adsb.lol/mmb), airline flights get their route: the destination after the
+          callsign in the list, and the whole route in the details. Each callsign is looked up once. Empty: no routes.</p>
         <p><b>Map tiles</b> The address of the map's tiles, with <code>{z}</code>, <code>{x}</code> and <code>{y}</code> in it.
           OpenStreetMap's if left empty.</p>
         <h2>Labels &amp; filters</h2>
@@ -161,8 +165,11 @@
         <p><b>Save</b> keeps the settings on the TV, through restarts and power-offs. <b>Cancel</b> (or Back) leaves them as they were.
           <b>Forget all vessels</b> clears the vessels and their saved names.</p>
         <h2>The remote</h2>
-        <p>◀ ▲ ▼ ▶ move the map · CH + / − zoom · ▶❚❚ back to the centre · OK settings · Back exits.
+        <p>◀ ▲ ▼ ▶ move the map · CH + / − zoom · ▶❚❚ back to the centre · OK pick from the list · hold OK settings · Back exits.
           In settings, ▲ ▼ go between fields, ◀ ▶ change numbers and choices, OK opens the keyboard.</p>
+        <p><b>Picking from the list</b> OK on the map (a short press; hold it for settings) picks the nearest vessel or aircraft:
+          ▲ ▼ move through the list, OK shows the details in its row, ◀ or Back go back to the map. The picked one has a yellow
+          ring and the map follows it; after two minutes untouched the map goes back to where it was.</p>
       </div>
     </div>
     <div class="hint">OK or Back to close · ▲ ▼ to scroll</div>

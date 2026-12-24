@@ -55,9 +55,9 @@ def t1(mmsi, lat, lon, sog, cog, hdg, nav=0):
     return sentences(Bits().put(1, 6).put(0, 2).put(mmsi, 30).put(nav, 4).put(0, 8).put(int(sog * 10), 10).put(0, 1)
                      .put(deg(lon), 28).put(deg(lat), 27).put(int(cog * 10), 12).put(hdg, 9).put(0, 6).put(0, 2).put(0, 3).put(0, 1).put(0, 19))
 
-def t5(mmsi, name, callsign, stype, a, b, c, d, dest):
-    return sentences(Bits().put(5, 6).put(0, 2).put(mmsi, 30).put(0, 2).put(0, 30).str(callsign, 7).str(name, 20).put(stype, 8)
-                     .put(a, 9).put(b, 9).put(c, 6).put(d, 6).put(1, 4).put(0, 20).put(0, 8).str(dest, 20).put(0, 1).put(0, 1))
+def t5(mmsi, name, callsign, stype, a, b, c, d, dest, imo=0, draught_m=0.0):
+    return sentences(Bits().put(5, 6).put(0, 2).put(mmsi, 30).put(0, 2).put(imo, 30).str(callsign, 7).str(name, 20).put(stype, 8)
+                     .put(a, 9).put(b, 9).put(c, 6).put(d, 6).put(1, 4).put(0, 20).put(int(round(draught_m * 10)), 8).str(dest, 20).put(0, 1).put(0, 1))
 
 def t18(mmsi, lat, lon, sog, cog, hdg=511):
     return sentences(Bits().put(18, 6).put(0, 2).put(mmsi, 30).put(0, 8).put(int(sog * 10), 10).put(0, 1)
@@ -91,7 +91,7 @@ def t8met(mmsi, lat, lon, wind, wdir, air_c):
 
 LAT0, LON0 = 47.62, -122.42
 SCENE = []
-SCENE += t5(366123000, "WALLA WALLA", "WDB123", 60, 100, 40, 15, 15, "SEATTLE") + t1(366123000, 47.605, -122.40, 15.2, 270, 268)
+SCENE += t5(366123000, "WALLA WALLA", "WDB123", 60, 100, 40, 15, 15, "SEATTLE", imo=8106761, draught_m=5.5) + t1(366123000, 47.605, -122.40, 15.2, 270, 268)
 SCENE += t5(538001234, "EVER GIVEN", "V7AB1", 70, 300, 99, 30, 29, "TACOMA") + t1(538001234, 47.65, -122.45, 11.0, 190, 192)
 SCENE += t5(636012345, "PACIFIC TANKER", "D5XY", 80, 180, 40, 16, 16, "ANACORTES") + t1(636012345, 47.58, -122.47, 0, 0, 45, nav=1)
 SCENE += t5(367555000, "TUG ROSE", "WTR1", 52, 20, 10, 5, 5, "") + t1(367555000, 47.63, -122.38, 6.5, 30, 28)
@@ -130,6 +130,7 @@ def tide_json(interval):
     return json.dumps({"predictions": preds})
 
 HUB_URLS = []
+ROUTE_REQS = []
 ADSB_URLS = []
 def adsb_json():  # readsb's aircraft.json, as adsb.fi sends it
     a = lambda hexid, flight, dlat, dlon, alt, gs, trk, cat, **k: dict(hex=hexid, flight=flight, lat=LAT0 + dlat, lon=LON0 + dlon,
@@ -196,6 +197,14 @@ def route(r):
     if "/stations?limit=1" in u:
         return r.fulfill(body=(FIX / "nws_stations.json").read_text())
     if "/observations?limit=" in u: return r.fulfill(body=obs_json())
+    if "api.adsb.lol/api/0/routeset" in u:
+        ROUTE_REQS.append((r.request.headers.get("x-api-key"), r.request.post_data))
+        if r.request.headers.get("x-api-key") != "LOLKEY": return r.fulfill(status=201, body="")
+        asked = [p["callsign"] for p in json.loads(r.request.post_data)["planes"]]
+        ap = lambda icao, iata, loc: {"icao": icao, "iata": iata, "name": loc + " airport", "location": loc}
+        out = [{"callsign": "UAL452", "airport_codes": "KSEA-KDEN", "_airport_codes_iata": "SEA-DEN", "plausible": True,
+                "_airports": [ap("KSEA", "SEA", "Seattle"), ap("KDEN", "DEN", "Denver")]}]
+        return r.fulfill(body=json.dumps([x for x in out if x["callsign"] in asked]), content_type="application/json")
     if "opendata.adsb.fi" in u:
         ADSB_URLS.append(u); return r.fulfill(body=adsb_json(), content_type="application/json")
     if "data.aishub.net" in u:
@@ -222,7 +231,7 @@ def route(r):
     print("unexpected request", u); return r.abort()
 
 SETTINGS = {"ws_url": "ws://aisserver.test:8080/", "aishub_key": "TESTKEY", "center_lat": LAT0, "center_lon": LON0, "zoom": 13,
-            "tide_station": "9447130", "wx_zone": "PZZ135", "wx_buoy": "46088"}
+            "tide_station": "9447130", "wx_zone": "PZZ135", "wx_buoy": "46088", "adsblol_key": "LOLKEY"}
 
 def main():
     errors = []
@@ -346,11 +355,11 @@ def main():
           return [vesselLabel(by[338222333]), vesselLabel(by[366123000])]; }""")
         print("labels:", "ok" if lab[0] == "FISH ON" and lab[1] == "WALLA WALLA\n15.2 kn" else ("FAIL", lab))
         ac = page.evaluate("""() => ({
-          list: [].map.call(document.querySelectorAll('#vessel_list .v.ac'), e => e.querySelector('b').textContent + '|' + e.querySelector('.alt').textContent +
+          list: [].map.call(document.querySelectorAll('#vessel_list .v.ac'), e => e.querySelector('b').firstChild.textContent + '|' + e.querySelector('.alt').textContent +
                 '|' + e.querySelector('.kn').textContent + '|' + e.querySelector('.ty').style.background),
           map: MAP.aircraft.map(a => a.flight).sort(), count: document.getElementById('vessel_count').textContent,
           tile: (document.querySelector('#feeds [data-src=adsb]') || {}).className,
-          extra: [].map.call(document.querySelectorAll('#vessel_list .v.ac'), e => e.querySelector('b').textContent + ':' +
+          extra: [].map.call(document.querySelectorAll('#vessel_list .v.ac'), e => e.querySelector('b').firstChild.textContent + ':' +
                  (e.querySelector('img.fl') ? e.querySelector('img.fl').src.slice(-6, -4) : '--') + ':' +
                  (e.querySelector('.lg img') ? e.querySelector('.lg img').src.split('/').pop() : '-')).sort() })""")
         names_l = [x.split("|")[0] for x in ac["list"]]
@@ -380,11 +389,57 @@ def main():
           return [a, b, c, ADSB.offsets.length]; }""")
         if snap != [1001500, 1006200, 1011200, 3]: bad.append(("snapshot", snap))
         print("aircraft:", "ok" if not bad else ("FAIL", bad), ADSB_URLS[:1], ac["count"])
+        det = page.evaluate("""() => { const v = AIS.list(Date.now()).filter(x => x.mmsi === 366123000)[0]; v.nm = 1;
+          return details(v).replace(/<[^>]+>/g, '|'); }""")
+        dok = "Length 459 ft · beam 98 ft · draught 18 ft" in det and "IMO 8106761" in det
+        print("ship details:", "ok" if dok else ("FAIL", det))
+        for _ in range(30):  # route lookups go every 10 s
+            if page.evaluate("!!ROUTES.got.UAL452"): break
+            page.wait_for_timeout(500)
+        page.evaluate("refresh()")
+        rt = page.evaluate("""() => { const a = MAP.aircraft.filter(x => x.flight === 'UAL452')[0], b = MAP.aircraft.filter(x => x.flight === 'BAD7700')[0];
+          a.nm = 1; b.nm = 1;
+          return { row: [].map.call(document.querySelectorAll('#vessel_list .v.ac b'), e => e.textContent).sort(),
+                   det: details(a).replace(/<[^>]+>/g, '|'), none: details(b).replace(/<[^>]+>/g, '|'),
+                   attrib: !document.getElementById('attrib_routes').hidden }; }""")
+        asked = sorted(c for _, body in ROUTE_REQS for c in [p["callsign"] for p in json.loads(body)["planes"]])
+        rf = []
+        if "UAL452 →DEN" not in rt["row"]: rf.append(("row", rt["row"]))
+        if "SEA → DEN · Seattle → Denver" not in rt["det"]: rf.append(("details", rt["det"]))
+        if "Route not known" not in rt["none"]: rf.append(("none", rt["none"]))
+        if "N911HC" in asked or "UAL452" not in asked or not all(k == "LOLKEY" for k, _ in ROUTE_REQS): rf.append(("asked", asked))
+        if not rt["attrib"]: rf.append("attribution")
+        print("routes:", "ok" if not rf else ("FAIL", rf), "asked:", asked)
         print("names:", "ok" if not names["cut"] and names["px"] < 20 else "FAIL", names)
         page.screenshot(path=str(OUT / "tv_main.png"))
         page.screenshot(path=str(OUT / "tv_main.png"))
 
-        page.keyboard.press("Enter")       # settings
+        # ---- picking from the list: short OK; ▼ moves; OK opens the details; Back twice returns ----
+        cx0 = page.evaluate("[MAP.cx, MAP.cy]")
+        page.keyboard.press("Enter"); page.wait_for_timeout(400)
+        p1 = page.evaluate("[PICK.on, PICK.key, document.querySelectorAll('#vessel_list .v.sel').length, MAP.sel]")
+        page.keyboard.press("ArrowDown"); page.wait_for_timeout(300)
+        second = page.evaluate("[PICK.key, PICK.rows[0] && rowKey(PICK.rows[1] || {})]")
+        page.keyboard.press("Enter"); page.wait_for_timeout(500)
+        p2 = page.evaluate("""() => { const t = PICK.target, m = mercator(t.lat, t.lon);
+          return [PICK.key, PICK.open, (document.querySelector('#vessel_list .v.sel + .det') || {}).innerText || '',
+                  Math.abs(m[0] - MAP.cx) < 2 && Math.abs(m[1] - MAP.cy) < 2, document.getElementById('settings').hidden, document.getElementById('keys').textContent]; }""")
+        page.screenshot(path=str(OUT / "tv_pick.png"))
+        page.keyboard.press("Escape"); page.wait_for_timeout(300)
+        p3 = page.evaluate("[PICK.on, PICK.open]")
+        page.keyboard.press("Escape"); page.wait_for_timeout(300)
+        p4 = page.evaluate("[PICK.on, MAP.sel, document.querySelectorAll('#vessel_list .v.sel').length, MAP.cx, MAP.cy]")
+        pf = []
+        if not (p1[0] and p1[2] == 1 and p1[1] == p1[3]): pf.append(("start", p1))
+        if not (p2[0] == second[0] and second[0] != p1[1] and p2[1] and "nm at" in p2[2] and p2[3] and p2[4]): pf.append(("details", p2))
+        if p3 != [True, False]: pf.append(("back once", p3))
+        if not (p4[0] is False and p4[1] is None and p4[2] == 0 and abs(p4[3] - cx0[0]) < 1 and abs(p4[4] - cx0[1]) < 1): pf.append(("back twice", p4))
+        print("picking:", "ok" if not pf else ("FAIL", pf))
+        print("details:", p2[2].replace("\n", " / "))
+
+        page.keyboard.down("Enter"); page.wait_for_timeout(1100); page.keyboard.up("Enter")   # held: settings
+        held = page.evaluate("[!document.getElementById('settings').hidden, PICK.on]")
+        if held != [True, False]: print("hold OK: FAIL", held)
         page.keyboard.press("ArrowDown")
         page.keyboard.press("ArrowDown")
         page.wait_for_timeout(300)

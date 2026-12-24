@@ -4,7 +4,9 @@
 // emergencies and ages follow that: a position 20 s old is dimmed and one 60 s old dropped.
 "use strict";
 
-var ADSB = { list: [], state: "off", error: "", lastOk: 0, timer: null, gen: 0, busy: false, offsets: [] };
+var ADSB = { list: [], state: "off", error: "", lastOk: 0, timer: null, due: 0, gen: 0, busy: false, offsets: [] };
+// The next ask, at ms (on Date.now()): every timer goes through here so ADSB.due says when it is.
+function adsbAt(ms) { clearTimeout(ADSB.timer); ADSB.due = Date.now() + ms; ADSB.timer = setTimeout(adsbFetch, ms); }
 var ADSB_EVERY_MS = 5000, ADSB_STALE_S = 20, ADSB_EXPIRY_S = 60, ADSB_MAX_NM = 250;
 // Between reports an aircraft is moved on along its track at its ground speed (dead reckoning), for
 // at most this long past its position, and the map redrawn this often while any are shown.
@@ -36,11 +38,13 @@ function adsbFrom(a, nowMs) {
   var age = typeof a.seen_pos === "number" ? a.seen_pos : a.seen || 0, kind = adsbKind(a.category);
   if (age > ADSB_EXPIRY_S || kind === ADSB_KIND.SURFACE) return null;
   var o = { hex: String(a.hex || "").replace(/^~/, ""), flight: String(a.flight || "").trim(), reg: a.r || "", type: a.t || "",
-            kind: kind, lat: a.lat, lon: a.lon, rlat: a.lat, rlon: a.lon, pos_ms: nowMs - age * 1000, emergency: adsbEmergency(a), squawk: a.squawk };
+            kind: kind, category: a.category || "", lat: a.lat, lon: a.lon, rlat: a.lat, rlon: a.lon, pos_ms: nowMs - age * 1000, emergency: adsbEmergency(a), squawk: a.squawk };
   if (a.alt_baro === "ground") o.ground = true;
   else if (typeof a.alt_baro === "number") o.alt_ft = a.alt_baro;
   else if (typeof a.alt_geom === "number") o.alt_ft = a.alt_geom;
   if (typeof a.gs === "number") o.gs_kn = a.gs;
+  if (typeof a.baro_rate === "number") o.vrate = a.baro_rate;
+  else if (typeof a.geom_rate === "number") o.vrate = a.geom_rate;
   if (typeof a.track === "number") o.track = a.track;
   else if (typeof a.true_heading === "number") o.track = a.true_heading;
   return o;
@@ -71,6 +75,7 @@ setInterval(function () {
   if (!CFG.adsb || !ADSB.list.length || typeof MAP === "undefined" || !MAP.ctx) return;
   if (document.getElementById("settings") && !document.getElementById("settings").hidden) return;
   MAP.aircraft = adsbList(Date.now());
+  if (typeof pickFollow === "function") pickFollow(); // keep a picked aircraft in the middle
   mapRedraw();
 }, ADSB_REDRAW_MS);
 
@@ -85,7 +90,7 @@ function adsbFetch() {
   clearTimeout(ADSB.timer);
   var gen = ADSB.gen, area = adsbArea();
   if (!CFG.adsb) return;
-  if (!area || ADSB.busy) { ADSB.timer = setTimeout(adsbFetch, 1000); return; }
+  if (!area || ADSB.busy) { adsbAt(1000); return; }
   ADSB.busy = true;
   getText("https://opendata.adsb.fi/api/v2/lat/" + area.lat.toFixed(4) + "/lon/" + area.lon.toFixed(4) + "/dist/" + area.nm)
     .then(JSON.parse).then(function (j) {
@@ -100,7 +105,7 @@ function adsbFetch() {
       ADSB.busy = false;
       if (gen !== ADSB.gen) return;
       if (typeof refresh === "function") refresh();
-      ADSB.timer = setTimeout(adsbFetch, ADSB_EVERY_MS);
+      adsbAt(ADSB_EVERY_MS);
     });
 }
 
@@ -118,20 +123,75 @@ function snapshotMs(j, nowMs) {
   return serverMs + Math.min.apply(null, ADSB.offsets);
 }
 
-// The view moved: ask again soon for the new area (but not more than once a second).
+// The view moved: ask again for the new area in a second, unless an ask is due sooner anyway. Only
+// ever brought forward, so a view that keeps moving (following an aircraft) still gets its asks.
 function adsbSoon() {
-  if (!CFG.adsb) return;
-  clearTimeout(ADSB.timer);
-  ADSB.timer = setTimeout(adsbFetch, 1000);
+  if (!CFG.adsb || (ADSB.due && ADSB.due <= Date.now() + 1000)) return;
+  adsbAt(1000);
 }
 
 // Started, stopped or the setting changed.
 function adsbRestart() {
   clearTimeout(ADSB.timer);
+  ADSB.due = 0;
   ADSB.gen++;
   ADSB.busy = false;
   ADSB.offsets = [];
   if (!CFG.adsb) { ADSB.list = []; ADSB.state = "off"; ADSB.lastOk = 0; return; }
   ADSB.state = "connecting";
-  ADSB.timer = setTimeout(adsbFetch, 500);
+  adsbAt(500);
 }
+
+// ---- Routes: where an airline flight is from and going, by its callsign, from adsb.lol's route
+// lookup (crowd-sourced; it says whether a route is plausible for where the aircraft is). Needs an
+// adsb.lol API key (Settings). Each callsign is asked about once, in batches, and kept a while. ----
+var ROUTES = { got: {}, want: {}, busy: false, error: "", until: 0, timer: null };
+var ROUTE_BATCH = 20, ROUTE_EVERY_MS = 10000, ROUTE_KEEP_MS = 2 * 3600000, ROUTE_NONE_KEEP_MS = 3600000;
+// An airline-style callsign (three letters, then the flight number): the only kind with a route.
+function routeCallsign(a) { return /^[A-Z]{3}[0-9]/.test(a.flight || "") ? a.flight : ""; }
+// The route known for an aircraft: {from: {code, name}, to: {code, name}, via: [...]}, null if none, undefined if not yet asked.
+function routeOf(a) {
+  var cs = routeCallsign(a), r = cs ? ROUTES.got[cs] : null;
+  if (!cs) return null;
+  if (r && Date.now() - r.t < (r.route ? ROUTE_KEEP_MS : ROUTE_NONE_KEEP_MS)) return r.route;
+  if (CFG.adsblol_key) ROUTES.want[cs] = { lat: a.lat, lon: a.lon };
+  return r ? r.route : undefined;
+}
+function routeFrom(x) {
+  var ap = x._airports || [], codes = String(x._airport_codes_iata || x.airport_codes || "").split("-");
+  if (x.plausible === false || ap.length < 2) return null;
+  var stop = function (p, i) { return { code: p.iata || p.icao || codes[i] || "", name: p.location || p.name || "" }; };
+  var stops = ap.map(stop);
+  return { from: stops[0], to: stops[stops.length - 1], via: stops.slice(1, -1) };
+}
+function routeFetch() {
+  var key = CFG.adsblol_key, names = Object.keys(ROUTES.want).slice(0, ROUTE_BATCH);
+  if (!key || ROUTES.busy || !names.length || Date.now() < ROUTES.until) return;
+  var planes = names.map(function (cs) { var w = ROUTES.want[cs]; delete ROUTES.want[cs]; return { callsign: cs, lat: w.lat, lng: w.lon }; });
+  ROUTES.busy = true;
+  var timeout = new Promise(function (_, reject) { setTimeout(function () { reject(new Error("timed out")); }, 20000); });
+  Promise.race([fetch("https://api.adsb.lol/api/0/routeset", { method: "POST", cache: "no-store",
+    headers: { "Content-Type": "application/json", "x-api-key": key }, body: JSON.stringify({ planes: planes }) }), timeout])
+    .then(function (r) {
+      if (r.status === 401 || r.status === 403) throw new Error("adsb.lol refused the API key");
+      if (r.status === 429) { ROUTES.until = Date.now() + (parseInt(r.headers.get("Retry-After"), 10) || 600) * 1000; throw new Error("adsb.lol's daily limit reached"); }
+      if (!r.ok) throw new Error("adsb.lol answered " + r.status);
+      return r.text();
+    }).then(function (text) {
+      if (!text) throw new Error("adsb.lol gave no routes (check the API key)");
+      var now = Date.now(), seen = {};
+      JSON.parse(text).forEach(function (x) { if (x && x.callsign) { seen[x.callsign] = true; ROUTES.got[x.callsign] = { route: routeFrom(x), t: now }; } });
+      planes.forEach(function (p) { if (!seen[p.callsign]) ROUTES.got[p.callsign] = { route: null, t: now }; });
+      ROUTES.error = "";
+    }).catch(function (e) {
+      ROUTES.error = e.message || "route lookup failed";
+      if (!ROUTES.until) ROUTES.until = Date.now() + 5 * 60000; // and try these again later
+      planes.forEach(function (p) { ROUTES.want[p.callsign] = { lat: p.lat, lon: p.lng }; });
+    }).then(function () {
+      ROUTES.busy = false;
+      if (typeof refresh === "function") refresh();
+    });
+}
+setInterval(function () { if (Date.now() >= ROUTES.until) ROUTES.until = 0; routeFetch(); }, ROUTE_EVERY_MS);
+// The key changed: start again.
+function routesReset() { ROUTES.got = {}; ROUTES.want = {}; ROUTES.error = ""; ROUTES.until = 0; }

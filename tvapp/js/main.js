@@ -6,7 +6,7 @@ var SEAMARK_URL = "https://tiles.openseamap.org/seamark/{z}/{x}/{y}.png";
 var DEFAULTS = {
   ws_url: "", aishub_key: "", center_lat: 0, center_lon: 0, zoom: 13,
   tide_station: "", wx_zone: "", wx_buoy: "", wx_obs: "", wx_wind: "",
-  tile_url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png", seamarks: true, adsb: true,
+  tile_url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png", seamarks: true, adsb: true, adsblol_key: "",
   // As the display's defaults (firmware/main/config/settings.c).
   filter: { label_name: true, label_speed: true, min_len_ft: 0, min_speed_kn: 0, mode: "label", order: "size", include_unknown: true },
 };
@@ -288,10 +288,15 @@ function airlineLogo(a) {
   var src = m ? LOGO_URL + m[1] + ".png" : "";
   return '<span class="lg">' + (src && !IMG_MISSING[src] ? '<img src="' + src + '" alt="" onerror="imgMissing(this); this.parentNode.style.visibility=\'hidden\'">' : "") + "</span>";
 }
+// "→DEN" after the callsign once its route is known.
+function destTag(a) {
+  var r = CFG.adsblol_key ? routeOf(a) : null;
+  return r && r.to.code ? '<span class="dst"> →' + esc(r.to.code) + "</span>" : "";
+}
 function aircraftRow(a) {
   var c = icaoCountry(a.hex);
   return '<div class="v ac">' + flagImg({ flag: c ? c.cc : "" }) + '<span class="ty" style="background:' + (a.emergency ? ADSB_EMERG_COLOR : ADSB_COLOR) + '">' +
-    '<svg viewBox="0 0 24 24">' + AC_ICON[acIcon(a.kind)] + "</svg></span>" + airlineLogo(a) + "<b>" + esc(a.flight || a.reg || a.hex.toUpperCase()) + "</b>" +
+    '<svg viewBox="0 0 24 24">' + AC_ICON[acIcon(a.kind)] + "</svg></span>" + airlineLogo(a) + "<b>" + esc(a.flight || a.reg || a.hex.toUpperCase()) + destTag(a) + "</b>" +
     '<span class="alt">' + (a.ground ? "GND" : a.alt_ft !== undefined ? thousands(a.alt_ft) + " ft" : "") + '</span><span class="kn">' +
     (a.gs_kn >= 0.5 ? Math.round(a.gs_kn) + " kn" : "") + '</span><span class="nm">' + (isFinite(a.nm) ? a.nm.toFixed(a.nm < 10 ? 2 : 1) + " nm" : "—") + "</span></div>";
 }
@@ -299,6 +304,103 @@ function aircraftRow(a) {
 function inView(lat, lon) {
   var p = mapProject(lat, lon);
   return p[0] >= 0 && p[1] >= 0 && p[0] <= MAP.w && p[1] <= MAP.h;
+}
+
+// ---- Picking from the list: short OK on the map starts it, ▲ ▼ move, OK shows the details in the
+// row, Back or ◀ ends it. The picked one gets a ring on the map, which centres on it and follows. ----
+var PICK = { on: false, key: "", idx: 0, open: false, saved: null, idle: null, rows: [], target: null };
+var PICK_IDLE_MS = 2 * 60000; // left alone this long, it goes back to the map as it was
+var NAV_STATUS = ["Under way (engine)", "At anchor", "Not under command", "Restricted manoeuvrability", "Constrained by draught",
+  "Moored", "Aground", "Fishing", "Under way (sailing)", "Reserved", "Reserved", "Towing astern", "Pushing / towing", "Reserved",
+  "AIS-SART", "Not defined"];
+var AC_CATEGORY = { A1: "Light", A2: "Small", A3: "Large", A4: "Large (B757)", A5: "Heavy", A6: "High performance", A7: "Rotorcraft",
+  B1: "Glider", B2: "Lighter than air", B3: "Parachutist", B4: "Ultralight", B6: "Drone", B7: "Space vehicle" };
+function rowKey(v) { return v.mmsi ? "v" + v.mmsi : "a" + v.hex; }
+function pickStart() {
+  PICK.on = true; PICK.open = false; PICK.idx = 0; PICK.key = "";
+  PICK.saved = { cx: MAP.cx, cy: MAP.cy };
+  pickTouch();
+  refresh();
+}
+function pickEnd() {
+  if (!PICK.on) return;
+  PICK.on = false; PICK.open = false; PICK.target = null; MAP.sel = null;
+  clearTimeout(PICK.idle);
+  if (PICK.saved) { MAP.cx = PICK.saved.cx; MAP.cy = PICK.saved.cy; mapView(); }
+  $("vessel_list").scrollTop = 0;
+  showKeys();
+  refresh();
+}
+function pickTouch() { clearTimeout(PICK.idle); PICK.idle = setTimeout(pickEnd, PICK_IDLE_MS); showKeys(); }
+function pickMove(d) {
+  if (!PICK.rows.length) return;
+  PICK.idx = Math.max(0, Math.min(PICK.rows.length - 1, PICK.idx + d));
+  PICK.key = rowKey(PICK.rows[PICK.idx]);
+  PICK.open = false;
+  refresh();
+}
+// The map in the middle of the picked one: on each refresh and, for an aircraft, each redraw.
+function pickFollow() {
+  if (!PICK.on || !PICK.target) return;
+  var t = PICK.target;
+  if (t.mmsi === undefined) { // an aircraft: its newest estimated position
+    for (var i = 0; i < MAP.aircraft.length; i++) if (MAP.aircraft[i].hex === t.hex) { t = MAP.aircraft[i]; break; }
+  }
+  if (t.lat === undefined) return;
+  var p = mercator(t.lat, t.lon);
+  if (Math.abs(p[0] - MAP.cx) < 1 && Math.abs(p[1] - MAP.cy) < 1) return;
+  MAP.cx = p[0]; MAP.cy = p[1];
+  mapView();
+}
+function showKeys() {
+  $("keys").textContent = PICK.on ? "▲ ▼ pick · OK " + (PICK.open ? "hide" : "details") + " · ◀ or Back to the map · CH + / − zoom"
+                                  : "◀ ▲ ▼ ▶ move · CH + / − zoom · ▶❚❚ back to centre · OK pick · hold OK settings";
+}
+function bearingFrom(lat, lon) {
+  var r = Math.PI / 180, y = Math.sin((lon - CFG.center_lon) * r) * Math.cos(lat * r),
+      x = Math.cos(CFG.center_lat * r) * Math.sin(lat * r) - Math.sin(CFG.center_lat * r) * Math.cos(lat * r) * Math.cos((lon - CFG.center_lon) * r);
+  return (Math.atan2(y, x) / r + 360) % 360;
+}
+function deg3(d) { var n = Math.round(d) % 360; return (n < 10 ? "00" : n < 100 ? "0" : "") + n + "°"; }
+function agoShort(s) { return s < 90 ? Math.round(s) + " s ago" : s < 5400 ? Math.round(s / 60) + " min ago" : Math.round(s / 3600) + " h ago"; }
+// The expanded row's lines.
+function details(v) {
+  var L = [], at = isFinite(v.nm) && v.lat !== undefined ? v.nm.toFixed(2) + " nm at " + deg3(bearingFrom(v.lat, v.lon)) + " from the centre" : "";
+  if (v.mmsi) {
+    L.push([v.type || "", v.class && v.class !== "?" ? "Class " + v.class : ""].filter(Boolean).join(" · "));
+    L.push(["MMSI " + v.mmsi, v.imo ? "IMO " + v.imo : "", v.callsign ? "Call sign " + v.callsign : ""].filter(Boolean).join(" · "));
+    if (v.country) L.push(v.country);
+    // Size: length (bow to stern), beam and draught, in feet (AIS gives metres).
+    var mft = function (m) { return Math.round(m * 3.28084) + " ft"; };
+    var len = v.dim ? v.dim[0] + v.dim[1] : 0, beam = v.dim ? v.dim[2] + v.dim[3] : 0;
+    L.push(len || beam || v.draught ? [len ? "Length " + mft(len) : "", beam ? "beam " + mft(beam) : "",
+                                       v.draught ? "draught " + mft(v.draught) : ""].filter(Boolean).join(" · ")
+                                    : "Size not given");
+    if (v.destination) L.push("Bound for " + v.destination);
+    if (v.nav_status !== undefined && v.nav_status !== 15) L.push(NAV_STATUS[v.nav_status] || "");
+    L.push([v.sog !== undefined ? v.sog.toFixed(1) + " kn" : "", v.cog !== undefined ? "course " + deg3(v.cog) : "",
+            v.heading !== undefined ? "heading " + deg3(v.heading) : ""].filter(Boolean).join(" · "));
+    L.push(at);
+    L.push("Heard " + agoShort(v.age_s) + " · " + (v.via_ws && v.via_hub ? "WebSocket and AISHub" : v.via_hub ? "AISHub" : "WebSocket"));
+  } else {
+    var c = icaoCountry(v.hex);
+    L.push([v.type, AC_CATEGORY[v.category] || ""].filter(Boolean).join(" · "));
+    L.push([v.reg ? "Registration " + v.reg : "", "ICAO " + v.hex.toUpperCase()].filter(Boolean).join(" · "));
+    if (c) L.push(c.name);
+    if (CFG.adsblol_key && routeCallsign(v)) {
+      var rt = routeOf(v);
+      if (rt) L.push([rt.from].concat(rt.via, [rt.to]).map(function (p) { return p.code; }).join(" → ") + " · " +
+                     [rt.from].concat(rt.via, [rt.to]).map(function (p) { return p.name || p.code; }).join(" → "));
+      else L.push(ROUTES.error ? "Route: " + ROUTES.error : rt === null ? "Route not known" : "Route: looking it up…");
+    }
+    L.push([v.ground ? "On the ground" : v.alt_ft !== undefined ? thousands(v.alt_ft) + " ft" : "",
+            v.vrate ? (v.vrate > 0 ? "climbing " : "descending ") + thousands(Math.abs(v.vrate)) + " ft/min" : ""].filter(Boolean).join(" · "));
+    L.push([v.gs_kn !== undefined ? Math.round(v.gs_kn) + " kn" : "", v.track !== undefined ? "track " + deg3(v.track) : ""].filter(Boolean).join(" · "));
+    if (v.squawk) L.push("Squawk " + v.squawk + (v.emergency ? " · EMERGENCY" : ""));
+    L.push(at);
+    L.push("Position " + agoShort(v.age_s) + " · adsb.fi");
+  }
+  return '<div class="det">' + L.filter(Boolean).map(function (l) { return "<div>" + esc(l) + "</div>"; }).join("") + "</div>";
 }
 
 function refresh() {
@@ -314,9 +416,34 @@ function refresh() {
   list.sort(function (a, b) { return a.nm - b.nm; });
   var ships = list.length - planes.length;
   $("vessel_count").textContent = (ships ? "(" + ships + ")" : "") + (planes.length ? " · Aircraft (" + planes.length + ")" : "");
-  $("vessel_list").innerHTML = list.length ? list.slice(0, 40).map(function (v) { return v.mmsi ? vesselRow(v) : aircraftRow(v); }).join("") :
-    '<div class="hint">' + (CFG.ws_url || CFG.aishub_key ? "None heard yet." : "No AIS source: press OK to set one.") + "</div>";
+  list = list.slice(0, 100);
+  // The picked one, found again by who it is (the order changes as they move); if it's gone, the one now in its place.
+  if (PICK.on) {
+    var i = -1;
+    for (var j = 0; j < list.length; j++) if (rowKey(list[j]) === PICK.key) { i = j; break; }
+    if (i < 0) { i = Math.min(PICK.idx, list.length - 1); PICK.open = false; }
+    PICK.idx = Math.max(i, 0);
+    PICK.key = list.length ? rowKey(list[PICK.idx]) : "";
+    PICK.target = list[PICK.idx] || null;
+    MAP.sel = PICK.key;
+  }
+  PICK.rows = list;
+  $("vessel_list").innerHTML = list.length ? list.map(function (v, n) {
+    var html = v.mmsi ? vesselRow(v) : aircraftRow(v);
+    if (PICK.on && n === PICK.idx) html = html.replace('<div class="v', '<div class="v sel' + (PICK.open ? " open" : "")) + (PICK.open ? details(v) : "");
+    return html;
+  }).join("") : '<div class="hint">' + (CFG.ws_url || CFG.aishub_key ? "None heard yet." : "No AIS source: hold OK for settings.") + "</div>";
   fitNames();
+  if (PICK.on) { // keep the picked row in sight, with a row of the list above it where there is one
+    var row = $("vessel_list").querySelector(".v.sel"), box = $("vessel_list");
+    if (row) {
+      var det = row.nextElementSibling && row.nextElementSibling.className === "det" ? row.nextElementSibling : null;
+      var top = row.offsetTop, bottom = det ? det.offsetTop + det.offsetHeight : top + row.offsetHeight;
+      if (top < box.scrollTop + 40) box.scrollTop = Math.max(0, top - 40);
+      else if (bottom > box.scrollTop + box.clientHeight - 40) box.scrollTop = bottom - box.clientHeight + 40;
+    }
+    pickFollow();
+  }
   showFeed();
 }
 
@@ -324,7 +451,7 @@ function refresh() {
 function showLeftEmpty() { $("left_empty").hidden = !!(CFG.tide_station || CFG.wx_buoy || CFG.wx_zone || CFG.wx_obs || CFG.wx_wind || CFG.center_lat || CFG.center_lon); }
 
 // ---- Settings ----
-var FIELDS = ["ws_url", "aishub_key", "center_lat", "center_lon", "tide_station", "wx_zone", "wx_buoy", "wx_obs", "wx_wind", "tile_url"];
+var FIELDS = ["ws_url", "aishub_key", "center_lat", "center_lon", "tide_station", "wx_zone", "wx_buoy", "wx_obs", "wx_wind", "adsblol_key", "tile_url"];
 var FILTER_FIELDS = ["label_name", "label_speed", "min_len_ft", "min_speed_kn", "mode", "order", "include_unknown"];
 var settingsFocus = 0;
 
@@ -381,6 +508,7 @@ function saveFromForm() {
   CFG.tile_url = $("s_tile_url").value.trim() || DEFAULTS.tile_url;
   CFG.seamarks = $("s_seamarks").checked;
   CFG.adsb = $("s_adsb").checked;
+  CFG.adsblol_key = $("s_adsblol_key").value.trim();
   FILTER_FIELDS.forEach(function (k) {
     var e = $("s_" + k);
     CFG.filter[k] = e.type === "checkbox" ? e.checked : e.classList.contains("stepper") ? parseInt(e.value, 10) || 0 : e.value;
@@ -393,8 +521,10 @@ function saveFromForm() {
   if (before.tide_station !== CFG.tide_station || before.wx_zone !== CFG.wx_zone || before.wx_buoy !== CFG.wx_buoy || before.wx_obs !== CFG.wx_obs || before.wx_wind !== CFG.wx_wind ||
       before.center_lat !== CFG.center_lat || before.center_lon !== CFG.center_lon) panelReset(); // the weather station follows the centre
   if (before.adsb !== CFG.adsb) adsbRestart();
+  if (before.adsblol_key !== CFG.adsblol_key) routesReset();
   if (before.tile_url !== CFG.tile_url || before.seamarks !== CFG.seamarks) { MAP.tiles = {}; MAP.tileOrder = []; }
   $("attrib_sea").hidden = !CFG.seamarks;
+  $("attrib_routes").hidden = !(CFG.adsb && CFG.adsblol_key);
   showLeftEmpty();
   refresh();
   closeSettings();
@@ -433,8 +563,35 @@ function exitApp() {
   try { tizen.application.getCurrentApplication().exit(); } catch (e) { /* not on a TV */ }
 }
 
+// OK on the map: a short press picks from the list, held for OK_HOLD_MS it opens settings. Its
+// repeats while held, and the key coming up after, are swallowed.
+var OK_HOLD_MS = 800, OK = { down: false, timer: null, held: false };
+function onKeyUp(e) {
+  if (e.keyCode !== KEY.ENTER || !OK.down) return;
+  OK.down = false;
+  if (OK.timer) { clearTimeout(OK.timer); OK.timer = null; pickStart(); }
+  e.preventDefault();
+}
+
 function onKey(e) {
   var k = e.keyCode;
+  if (k === KEY.ENTER && OK.down) { e.preventDefault(); return; } // still held from the map
+  if (PICK.on && $("settings").hidden) {
+    pickTouch();
+    switch (k) {
+      case KEY.UP: pickMove(-1); break;
+      case KEY.DOWN: pickMove(1); break;
+      case KEY.ENTER: PICK.open = !PICK.open; refresh(); showKeys(); break;
+      case KEY.BACK: case KEY.ESC: if (PICK.open) { PICK.open = false; refresh(); showKeys(); } else pickEnd(); break;
+      case KEY.LEFT: pickEnd(); break;
+      case KEY.CH_UP: case KEY.FF: case 187: case 107: mapZoom(1); break;
+      case KEY.CH_DOWN: case KEY.REW: case 189: case 109: mapZoom(-1); break;
+      case KEY.PLAY_PAUSE: case KEY.PLAY: case 48: pickEnd(); mapCentre(); break;
+      default: return;
+    }
+    e.preventDefault();
+    return;
+  }
   if (!$("help").hidden) { // OK or Back close it; ▲ ▼ scroll, should it run over
     var cols = $("help").querySelector(".cols");
     if (k === KEY.BACK || k === KEY.ESC || k === KEY.ENTER) { $("help").hidden = true; setFocus(settingsFocus); }
@@ -479,7 +636,10 @@ function onKey(e) {
     case KEY.CH_UP: case KEY.FF: case 187: case 107: mapZoom(1); break;   // and + on a keyboard
     case KEY.CH_DOWN: case KEY.REW: case 189: case 109: mapZoom(-1); break; // and -
     case KEY.PLAY_PAUSE: case KEY.PLAY: case 48: mapCentre(); break;         // and 0
-    case KEY.ENTER: openSettings(); break;
+    case KEY.ENTER:
+      OK.down = true;
+      OK.timer = setTimeout(function () { OK.timer = null; openSettings(); }, OK_HOLD_MS);
+      break;
     case KEY.BACK: exitApp(); break;
     default: return;
   }
@@ -491,11 +651,14 @@ function init() {
   // A map left up all day shouldn't give way to the screen saver.
   try { webapis.appcommon.setScreenSaver(webapis.appcommon.AppCommonScreenSaverState.SCREEN_SAVER_OFF); } catch (e) { /* not on a TV */ }
   document.addEventListener("keydown", onKey);
+  document.addEventListener("keyup", onKeyUp);
+  showKeys();
   $("s_save").onclick = saveFromForm;
   $("s_cancel").onclick = closeSettings;
   $("s_help").onclick = function () { $("help").hidden = false; $("help").querySelector(".cols").scrollTop = 0; };
   $("s_forget").onclick = function () { AIS.forget(); refresh(); msg("Forgot all vessels."); };
   $("attrib_sea").hidden = !CFG.seamarks;
+  $("attrib_routes").hidden = !(CFG.adsb && CFG.adsblol_key);
   mapInit();
   adsbRestart();
   panelInit();

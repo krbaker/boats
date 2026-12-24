@@ -181,6 +181,8 @@ var AIS = (function () {
         setStr(r, "name", b, 112, 20);
         r.ship_type = b.u(232, 8);
         setDims(r, b, 240);
+        if (b.u(294, 8)) r.draught = b.u(294, 8) / 10;        // metres; 0 = not given
+        if (b.u(40, 30)) r.imo = b.u(40, 30);
         setStr(r, "destination", b, 302, 20);
         return r;
       case 18: case 19:
@@ -276,6 +278,8 @@ var AIS = (function () {
     if (str(h.CALLSIGN)) r.callsign = str(h.CALLSIGN);
     if (str(h.DEST)) r.destination = str(h.DEST);
     if (num(h.TYPE) > 0 && num(h.TYPE) < 100) r.ship_type = num(h.TYPE);
+    if (num(h.DRAUGHT) > 0) r.draught = num(h.DRAUGHT) / 10;  // as the message sends it, in tenths of a metre
+    if (num(h.IMO) > 0) r.imo = num(h.IMO);
     var d = [num(h.A) || 0, num(h.B) || 0, num(h.C) || 0, num(h.D) || 0];
     if (d[0] + d[1] > 0) r.dim = d;
     return r;
@@ -430,6 +434,8 @@ var AIS = (function () {
       if (c.s) v.ship_type = c.s;
       if (c.d) v.dim = c.d;
       if (c.c) v.callsign = c.c;
+      if (c.dr) v.draught = c.dr;
+      if (c.i) v.imo = c.i;
       if (c.k) v.cls = c.k;
     }
     return v;
@@ -464,7 +470,7 @@ var AIS = (function () {
       v.pos_time = t;
     }
     // Static data. AISHub's only fills in what the vessel's own messages haven't given.
-    ["name", "callsign", "destination", "dim", "aton_type", "virtual", "off_position", "ship_type"].forEach(function (k) {
+    ["name", "callsign", "destination", "dim", "draught", "imo", "aton_type", "virtual", "off_position", "ship_type"].forEach(function (k) {
       if (r[k] === undefined || r[k] === "" || (k === "ship_type" && !r[k])) return;
       if (r.source === "aishub" && v[k] !== undefined && v[k] !== "" && !(k === "ship_type" && !v[k])) return;
       v[k] = r[k];
@@ -473,8 +479,8 @@ var AIS = (function () {
     v.last = Math.max(v.last, t);
     if (r.source === "aishub") v.via_hub = true; else v.via_ws = true;
     v.msgs = (v.msgs || 0) + 1;
-    if (v.cls !== "AtoN" && (r.name || r.ship_type || r.dim || r.callsign)) {
-      cache[v.mmsi] = { n: v.name || undefined, s: v.ship_type || undefined, d: v.dim, c: v.callsign, k: v.cls, t: Date.now() };
+    if (v.cls !== "AtoN" && (r.name || r.ship_type || r.dim || r.callsign || r.draught || r.imo)) {
+      cache[v.mmsi] = { n: v.name || undefined, s: v.ship_type || undefined, d: v.dim, c: v.callsign, dr: v.draught, i: v.imo, k: v.cls, t: Date.now() };
       cacheDirty = true;
     }
   }

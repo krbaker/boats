@@ -63,19 +63,25 @@ h2.fc_head { display:flex; align-items:center; overflow:visible; }
 #right { width:480px; flex:none; display:flex; flex-direction:column; padding:20px 20px 20px 16px; }
 #right h2 { margin-top:14px; margin-bottom:2px; }
 /* The sources' status: a tile each, its symbol over the data's age, green / orange / red by lateness. */
-#feeds { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; flex:none; }
+#feeds { display:flex; flex-wrap:wrap; gap:5px; margin-top:10px; flex:none; }
 #feeds:empty { display:none; }
-.src { width:56px; height:60px; border-radius:10px; border:2px solid #5b6b7c; background:#1b2b3f; color:#8fa3b8;
+.src { width:50px; height:58px; border-radius:10px; border:2px solid #5b6b7c; background:#1b2b3f; color:#8fa3b8;
        display:flex; flex-direction:column; align-items:center; justify-content:center; }
 .src svg { width:30px; height:30px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
 .src span { font-size:14px; font-weight:700; line-height:16px; margin-top:1px; }
 .src.ok { border-color:var(--ok); color:var(--ok); background:#173a2c; }
 .src.late { border-color:var(--warn); color:var(--warn); background:#4a3a14; }
 .src.old { border-color:var(--bad); color:var(--bad); background:#5a1820; }
-#vessel_list { flex:1 1 auto; min-height:0; overflow:hidden; margin-top:10px; }
+#vessel_list { flex:1 1 auto; min-height:0; overflow:hidden; margin-top:10px; position:relative; }
 /* A vessel: type pictogram, name, speed and distance in their own right-aligned columns, then the flag. */
 .v { display:flex; align-items:center; gap:7px; background:var(--card); border-radius:8px; padding:5px 8px; margin-bottom:4px;
      white-space:nowrap; font-size:20px; }
+/* Picked from the list (OK on the map): outlined, and with OK its details in a box joined below it. */
+.v.sel { outline:3px solid #F5D33F; outline-offset:-3px; }
+.v.sel.open { margin-bottom:0; border-radius:8px 8px 0 0; }
+.det { background:var(--card); border:3px solid #F5D33F; border-top:none; border-radius:0 0 8px 8px; margin:0 0 4px;
+       padding:4px 10px 6px 49px; font-size:17px; line-height:1.4; color:var(--muted); }
+.det div:first-child { color:var(--fg); }
 .v .fl { width:32px; height:24px; flex:none; border-radius:3px; order:1; margin-left:5px; } /* the flag goes last, at the right */
 .v .ty { width:34px; height:26px; flex:none; border-radius:6px; display:flex; align-items:center; justify-content:center; }
 .v .ty svg { width:24px; height:24px; fill:#fff; }
@@ -84,7 +90,10 @@ h2.fc_head { display:flex; align-items:center; overflow:visible; }
 .v .lg { width:26px; height:26px; flex:none; border-radius:5px; background:#e8eef5; padding:1px; }
 .v .lg:empty { visibility:hidden; }
 .v .lg img { width:24px; height:24px; display:block; }
-.v .alt { width:92px; flex:none; text-align:right; color:var(--muted); font-size:18px; }
+.v .alt { width:76px; flex:none; text-align:right; color:var(--muted); font-size:16px; }
+.v.ac .kn { width:58px; font-size:16px; }
+.v.ac .nm { width:68px; font-size:17px; }
+.v .dst { font-weight:normal; color:var(--muted); font-size:.92em; } /* an aircraft row has more columns: give its callsign room */
 .v .nm { width:78px; flex:none; text-align:right; }
 
 /* ---- Settings ---- */
