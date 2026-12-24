@@ -8,9 +8,11 @@
 // that's down or slow never holds up the others: TCP sockets are
 // non-blocking, and a message one can't take is dropped and counted there.
 //
-// The same task runs the TCP server (BOARDS_PLAN.md): a listening socket and
-// up to SRV_CLIENTS_MAX clients, each fed like a TCP destination. A client
-// gets messages from when it connects; nothing is kept back for it.
+// The same task runs the TCP server (BOARDS_PLAN.md) and the WebSocket server
+// (for the TV app, tvapp/): each a listening socket and up to SRV_CLIENTS_MAX
+// clients, fed like TCP destinations. A client gets messages from when it
+// connects; nothing is kept back for it. They differ only in the WebSocket
+// one's handshake, framing and pings (ws_proto.c).
 
 #include "ais_fwd.h"
 
@@ -19,6 +21,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "esp_attr.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_heap_caps.h"
@@ -30,6 +33,7 @@
 #include "lwip/sockets.h"
 
 #include "wifi_mgr.h"
+#include "ws_proto.h"
 
 static const char *TAG = "fwd";
 
@@ -42,6 +46,11 @@ static const char *TAG = "fwd";
 #define RESOLVE_EVERY_US    (10LL * 60 * 1000000)   // UDP: look the host name up again
 #define BACKOFF_MIN_MS      5000
 #define BACKOFF_MAX_MS      60000
+#define WS_RX_MAX           2048                    // the longest opening request (browsers send ~500 bytes)
+#define WS_HANDSHAKE_US     (10LL * 1000000)        // connected without asking for a WebSocket: dropped
+#ifndef WS_PING_US                                  // shorter in the host test
+#define WS_PING_US          (30LL * 1000000)        // nothing heard for this long: ping; for three times: dropped
+#endif
 
 typedef struct {
     fwd_dest_t cfg;
@@ -62,12 +71,21 @@ static dest_t s_dest[FWD_DEST_MAX];
 
 typedef struct {
     int sock;                   // -1 = free slot
+    bool ready;                 // gets messages (WebSocket: the handshake is done)
+    char addr[16];
     char pending[PENDING_MAX];
     int npending;
     int64_t pending_since_us;
+    // WebSocket only
+    int64_t accepted_us, last_rx_us, pinged_us;
+    uint64_t skip;              // bytes of a data frame still to throw away
+    int nrx;
+    char rx[WS_RX_MAX + 1];
 } client_t;
 
-static struct {
+typedef struct {
+    const char *name;           // for the log
+    bool ws;
     bool enabled;
     uint16_t port;
     int listen_sock;            // -1 when closed
@@ -76,7 +94,9 @@ static struct {
     uint32_t minute_count;
     client_t client[SRV_CLIENTS_MAX];
     srv_status_t st;            // copied out under s_lock
-} s_srv;
+} server_t;
+
+static EXT_RAM_BSS_ATTR server_t s_srv[SRV_COUNT]; // ~25 KB of buffers: in PSRAM
 
 static SemaphoreHandle_t s_lock;
 static RingbufHandle_t s_queue;
@@ -112,10 +132,10 @@ void ais_fwd_get_status(int dest, fwd_status_t *out)
     xSemaphoreGive(s_lock);
 }
 
-void ais_fwd_get_server_status(srv_status_t *out)
+void ais_fwd_get_server_status(srv_id_t srv, srv_status_t *out)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    *out = s_srv.st;
+    *out = s_srv[srv].st;
     xSemaphoreGive(s_lock);
 }
 
@@ -359,118 +379,133 @@ static void deliver(dest_t *d, const char *msg, size_t len, int lines, int64_t n
 }
 
 // ---------------------------------------------------------------------------
-// TCP server (the forwarder task)
+// TCP and WebSocket servers (the forwarder task)
 // ---------------------------------------------------------------------------
 
-static void srv_set_state(fwd_state_t state, const char *err)
+static void srv_set_state(server_t *s, fwd_state_t state, const char *err)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    s_srv.st.state = state;
-    if (err) strlcpy(s_srv.st.error, err, sizeof(s_srv.st.error));
+    s->st.state = state;
+    if (err) strlcpy(s->st.error, err, sizeof(s->st.error));
     xSemaphoreGive(s_lock);
 }
 
-static void srv_count_clients(void)
+static void srv_count_clients(server_t *s)
 {
     int n = 0;
-    for (int i = 0; i < SRV_CLIENTS_MAX; i++) n += s_srv.client[i].sock >= 0;
+    for (int i = 0; i < SRV_CLIENTS_MAX; i++) n += s->client[i].sock >= 0 && s->client[i].ready;
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    s_srv.st.nclients = n;
+    s->st.nclients = n;
     xSemaphoreGive(s_lock);
 }
 
-static void srv_drop_client(int i, const char *why)
+static void srv_drop_client(server_t *s, int i, const char *why)
 {
-    client_t *c = &s_srv.client[i];
+    client_t *c = &s->client[i];
     if (c->sock < 0) return;
-    ESP_LOGI(TAG, "server: client %s %s", s_srv.st.client[i].addr, why);
+    ESP_LOGI(TAG, "%s: client %s %s", s->name, c->addr, why);
     close(c->sock);
     c->sock = -1;
+    c->ready = false;
     c->npending = 0;
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    s_srv.st.client[i] = (srv_client_status_t){0};
+    s->st.client[i] = (srv_client_status_t){0};
     xSemaphoreGive(s_lock);
-    srv_count_clients();
+    srv_count_clients(s);
 }
 
-static void srv_close(void)
+static void srv_close(server_t *s)
 {
-    for (int i = 0; i < SRV_CLIENTS_MAX; i++) srv_drop_client(i, "disconnected: server stopped");
-    if (s_srv.listen_sock >= 0) close(s_srv.listen_sock);
-    s_srv.listen_sock = -1;
+    for (int i = 0; i < SRV_CLIENTS_MAX; i++) srv_drop_client(s, i, "disconnected: server stopped");
+    if (s->listen_sock >= 0) close(s->listen_sock);
+    s->listen_sock = -1;
 }
 
-static void srv_open(int64_t now)
+static void srv_open(server_t *s, int64_t now)
 {
-    int s = socket(AF_INET, SOCK_STREAM, 0);
-    if (s < 0) {
-        srv_set_state(FWD_STATE_ERROR, "no socket available");
+    int l = socket(AF_INET, SOCK_STREAM, 0);
+    if (l < 0) {
+        srv_set_state(s, FWD_STATE_ERROR, "no socket available");
     } else {
         int one = 1;
-        setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
-        struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(s_srv.port), .sin_addr.s_addr = htonl(INADDR_ANY)};
-        if (bind(s, (struct sockaddr *)&a, sizeof(a)) == 0 && listen(s, 2) == 0) {
-            fcntl(s, F_SETFL, fcntl(s, F_GETFL, 0) | O_NONBLOCK);
-            s_srv.listen_sock = s;
-            s_srv.backoff_ms = BACKOFF_MIN_MS;
-            ESP_LOGI(TAG, "server: listening on port %u", s_srv.port);
-            return srv_set_state(FWD_STATE_SENDING, "");
+        setsockopt(l, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+        struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(s->port), .sin_addr.s_addr = htonl(INADDR_ANY)};
+        if (bind(l, (struct sockaddr *)&a, sizeof(a)) == 0 && listen(l, 2) == 0) {
+            fcntl(l, F_SETFL, fcntl(l, F_GETFL, 0) | O_NONBLOCK);
+            s->listen_sock = l;
+            s->backoff_ms = BACKOFF_MIN_MS;
+            ESP_LOGI(TAG, "%s: listening on port %u", s->name, s->port);
+            return srv_set_state(s, FWD_STATE_SENDING, "");
         }
-        close(s);
-        srv_set_state(FWD_STATE_ERROR, errno == EADDRINUSE ? "port already in use" : "can't listen on the port");
+        int err = errno;
+        close(l);
+        srv_set_state(s, FWD_STATE_ERROR, err == EADDRINUSE ? "port already in use" : "can't listen on the port");
     }
-    ESP_LOGW(TAG, "server: port %u: %s; retrying in %lu s", s_srv.port, s_srv.st.error,
-             (unsigned long)(s_srv.backoff_ms / 1000));
-    s_srv.retry_at_us = now + (int64_t)s_srv.backoff_ms * 1000;
-    s_srv.backoff_ms = s_srv.backoff_ms * 2 > BACKOFF_MAX_MS ? BACKOFF_MAX_MS : s_srv.backoff_ms * 2;
+    ESP_LOGW(TAG, "%s: port %u: %s; retrying in %lu s", s->name, s->port, s->st.error,
+             (unsigned long)(s->backoff_ms / 1000));
+    s->retry_at_us = now + (int64_t)s->backoff_ms * 1000;
+    s->backoff_ms = s->backoff_ms * 2 > BACKOFF_MAX_MS ? BACKOFF_MAX_MS : s->backoff_ms * 2;
 }
 
-static void srv_accept(int64_t now)
+// The client gets messages from now on: once connected (TCP), or once the
+// handshake is done (WebSocket).
+static void srv_client_ready(server_t *s, int i, int64_t now)
+{
+    client_t *c = &s->client[i];
+    c->ready = true;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    srv_client_status_t *cs = &s->st.client[i];
+    *cs = (srv_client_status_t){.connected_us = now};
+    strlcpy(cs->addr, c->addr, sizeof(cs->addr));
+    xSemaphoreGive(s_lock);
+    ESP_LOGI(TAG, "%s: client %s connected", s->name, c->addr);
+    srv_count_clients(s);
+}
+
+static void srv_accept(server_t *s, int64_t now)
 {
     for (;;) {
         struct sockaddr_in a;
         socklen_t alen = sizeof(a);
-        int s = accept(s_srv.listen_sock, (struct sockaddr *)&a, &alen);
-        if (s < 0) return; // none waiting (or a transient error: tried again next pass)
+        int fd = accept(s->listen_sock, (struct sockaddr *)&a, &alen);
+        if (fd < 0) return; // none waiting (or a transient error: tried again next pass)
         int slot = -1;
         for (int i = 0; i < SRV_CLIENTS_MAX && slot < 0; i++) {
-            if (s_srv.client[i].sock < 0) slot = i;
+            if (s->client[i].sock < 0) slot = i;
         }
         if (slot < 0) {
             xSemaphoreTake(s_lock, portMAX_DELAY);
-            s_srv.st.refused++;
+            s->st.refused++;
             xSemaphoreGive(s_lock);
-            close(s);
-            ESP_LOGW(TAG, "server: turned a client away: all %d slots in use", SRV_CLIENTS_MAX);
+            close(fd);
+            ESP_LOGW(TAG, "%s: turned a client away: all %d slots in use", s->name, SRV_CLIENTS_MAX);
             continue;
         }
-        fcntl(s, F_SETFL, fcntl(s, F_GETFL, 0) | O_NONBLOCK);
+        fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
         int one = 1;
-        setsockopt(s, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof(one));
-        s_srv.client[slot] = (client_t){.sock = s};
-        xSemaphoreTake(s_lock, portMAX_DELAY);
-        srv_client_status_t *cs = &s_srv.st.client[slot];
-        *cs = (srv_client_status_t){.connected_us = now};
-        inet_ntoa_r(a.sin_addr, cs->addr, sizeof(cs->addr));
-        xSemaphoreGive(s_lock);
-        ESP_LOGI(TAG, "server: client %s connected", cs->addr);
-        srv_count_clients();
+        setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof(one));
+        client_t *c = &s->client[slot];
+        memset(c, 0, sizeof(*c));
+        c->sock = fd;
+        c->accepted_us = c->last_rx_us = c->pinged_us = now;
+        inet_ntoa_r(a.sin_addr, c->addr, sizeof(c->addr));
+        if (!s->ws) srv_client_ready(s, slot, now);
     }
 }
 
 // Write what's left of the last message. False if the client was dropped.
-static bool srv_flush(int i, int64_t now)
+static bool srv_flush(server_t *s, int i, int64_t now)
 {
-    client_t *c = &s_srv.client[i];
+    client_t *c = &s->client[i];
     if (!c->npending) return true;
     int n = send(c->sock, c->pending, c->npending, MSG_DONTWAIT);
     if (n < 0) {
         if (errno != EAGAIN && errno != EWOULDBLOCK) {
-            srv_drop_client(i, "disconnected");
+            srv_drop_client(s, i, "disconnected");
             return false;
         }
         if (now - c->pending_since_us > STUCK_US) {
-            srv_drop_client(i, "dropped: not taking data");
+            srv_drop_client(s, i, "dropped: not taking data");
             return false;
         }
         return true;
@@ -481,55 +516,164 @@ static bool srv_flush(int i, int64_t now)
     return true;
 }
 
-static void srv_count(int i, uint32_t sent, uint32_t dropped)
+static void srv_count(server_t *s, int i, uint32_t sent, uint32_t dropped)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    s_srv.st.client[i].sent += sent;
-    s_srv.st.client[i].dropped += dropped;
-    s_srv.st.sent += sent;
-    s_srv.st.dropped += dropped;
+    s->st.client[i].sent += sent;
+    s->st.client[i].dropped += dropped;
+    s->st.sent += sent;
+    s->st.dropped += dropped;
     xSemaphoreGive(s_lock);
-    s_srv.minute_count += sent;
+    s->minute_count += sent;
 }
 
-static void srv_service(bool has_ip, int64_t now)
+// WebSocket: send something of the protocol's own, after anything still
+// waiting (never inside a half-sent message). Left out if there's no room.
+// False if the client was dropped.
+static bool ws_put(server_t *s, int i, const void *data, size_t len, int64_t now)
 {
-    if (!s_srv.enabled) return;
-    if (!has_ip) {
-        if (s_srv.listen_sock >= 0) srv_close();
-        srv_set_state(FWD_STATE_WAITING_NETWORK, NULL);
-        s_srv.retry_at_us = 0;
+    client_t *c = &s->client[i];
+    if (c->npending + len > sizeof(c->pending)) return true;
+    if (!c->npending) c->pending_since_us = now;
+    memcpy(c->pending + c->npending, data, len);
+    c->npending += len;
+    return srv_flush(s, i, now);
+}
+
+static bool ws_put_control(server_t *s, int i, uint8_t opcode, const void *payload, size_t len, int64_t now)
+{
+    uint8_t f[WS_HEADER_MAX + WS_CONTROL_MAX];
+    size_t h = ws_header(f, opcode, len);
+    if (len) memcpy(f + h, payload, len);
+    return ws_put(s, i, f, h + len, now);
+}
+
+// WebSocket: use what has been received: the opening request, then frames.
+// What a client sends is ignored, but pings and closes are answered. False if
+// the client was dropped.
+static bool ws_consume(server_t *s, int i, int64_t now)
+{
+    client_t *c = &s->client[i];
+    size_t used = 0;
+    if (!c->ready) {
+        c->rx[c->nrx] = '\0';
+        char *end = strstr(c->rx, "\r\n\r\n");
+        if (!end) {
+            if (c->nrx < WS_RX_MAX) return true;
+            srv_drop_client(s, i, "dropped: request too long");
+            return false;
+        }
+        used = end + 4 - c->rx;
+        end[2] = '\0'; // keeps the last header's CR LF
+        char resp[256];
+        bool ok = ws_handshake(c->rx, resp, sizeof(resp));
+        if (!ws_put(s, i, resp, strlen(resp), now)) return false;
+        if (!ok) {
+            srv_drop_client(s, i, "dropped: not a WebSocket request");
+            return false;
+        }
+        srv_client_ready(s, i, now);
+    }
+    while (used < (size_t)c->nrx) {
+        size_t left = c->nrx - used;
+        if (c->skip) {
+            size_t n = c->skip < left ? (size_t)c->skip : left;
+            c->skip -= n;
+            used += n;
+            continue;
+        }
+        ws_frame_t f;
+        int n = ws_parse((uint8_t *)c->rx + used, left, &f);
+        if (n == 0) break; // the rest is still to come
+        if (n < 0) {
+            srv_drop_client(s, i, "dropped: broke the WebSocket protocol");
+            return false;
+        }
+        used += n;
+        c->skip = f.skip;
+        if (f.opcode == WS_OP_PING && !ws_put_control(s, i, WS_OP_PONG, f.payload, f.len, now)) return false;
+        if (f.opcode == WS_OP_CLOSE) {
+            if (ws_put_control(s, i, WS_OP_CLOSE, f.payload, f.len, now)) srv_drop_client(s, i, "disconnected");
+            return false;
+        }
+    }
+    memmove(c->rx, c->rx + used, c->nrx - used);
+    c->nrx -= used;
+    return true;
+}
+
+static void ws_service_client(server_t *s, int i, int64_t now)
+{
+    client_t *c = &s->client[i];
+    for (int pass = 0; pass < 4; pass++) { // a client that never stops sending can't hold up the rest
+        int n = recv(c->sock, c->rx + c->nrx, WS_RX_MAX - c->nrx, MSG_DONTWAIT);
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
+        if (n <= 0) return srv_drop_client(s, i, "disconnected");
+        c->last_rx_us = now;
+        c->nrx += n;
+        if (!ws_consume(s, i, now)) return;
+    }
+    if (!c->ready) {
+        if (now - c->accepted_us > WS_HANDSHAKE_US) srv_drop_client(s, i, "dropped: no WebSocket request");
         return;
     }
-    if (s_srv.listen_sock < 0) {
-        if (now >= s_srv.retry_at_us) srv_open(now);
-        if (s_srv.listen_sock < 0) return;
-    }
-    srv_accept(now);
-    for (int i = 0; i < SRV_CLIENTS_MAX; i++) {
-        client_t *c = &s_srv.client[i];
-        if (c->sock < 0 || !srv_flush(i, now)) continue;
-        char buf[64];
-        int n = recv(c->sock, buf, sizeof(buf), MSG_DONTWAIT); // anything a client sends is ignored
-        if (n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) srv_drop_client(i, "disconnected");
+    // A TV switched off at the wall says nothing: ping, so its slot is freed.
+    if (now - c->last_rx_us > 3 * WS_PING_US) return srv_drop_client(s, i, "dropped: not answering");
+    if (now - c->last_rx_us > WS_PING_US && now - c->pinged_us > WS_PING_US) {
+        c->pinged_us = now;
+        ws_put_control(s, i, WS_OP_PING, NULL, 0, now);
     }
 }
 
-static void srv_deliver(const char *msg, size_t len, int lines, int64_t now)
+static void srv_service(server_t *s, bool has_ip, int64_t now)
 {
-    if (s_srv.listen_sock < 0) return;
+    if (!s->enabled) return;
+    if (!has_ip) {
+        if (s->listen_sock >= 0) srv_close(s);
+        srv_set_state(s, FWD_STATE_WAITING_NETWORK, NULL);
+        s->retry_at_us = 0;
+        return;
+    }
+    if (s->listen_sock < 0) {
+        if (now >= s->retry_at_us) srv_open(s, now);
+        if (s->listen_sock < 0) return;
+    }
+    srv_accept(s, now);
     for (int i = 0; i < SRV_CLIENTS_MAX; i++) {
-        client_t *c = &s_srv.client[i];
-        if (c->sock < 0) continue;
-        if (!srv_flush(i, now)) continue;
+        client_t *c = &s->client[i];
+        if (c->sock < 0 || !srv_flush(s, i, now)) continue;
+        if (s->ws) {
+            ws_service_client(s, i, now);
+            continue;
+        }
+        char buf[64];
+        int n = recv(c->sock, buf, sizeof(buf), MSG_DONTWAIT); // anything a client sends is ignored
+        if (n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) srv_drop_client(s, i, "disconnected");
+    }
+}
+
+static void srv_deliver(server_t *s, const char *msg, size_t len, int lines, int64_t now)
+{
+    if (s->listen_sock < 0) return;
+    static EXT_RAM_BSS_ATTR char frame[WS_HEADER_MAX + GROUP_MAX];
+    if (s->ws) { // a WebSocket message for each AIS message, all its lines
+        size_t h = ws_header((uint8_t *)frame, WS_OP_TEXT, len);
+        memcpy(frame + h, msg, len);
+        msg = frame;
+        len += h;
+    }
+    for (int i = 0; i < SRV_CLIENTS_MAX; i++) {
+        client_t *c = &s->client[i];
+        if (c->sock < 0 || !c->ready) continue;
+        if (!srv_flush(s, i, now)) continue;
         if (c->npending) { // still busy with the last one
-            srv_count(i, 0, lines);
+            srv_count(s, i, 0, lines);
             continue;
         }
         int n = send(c->sock, msg, len, MSG_DONTWAIT);
         if (n < 0) {
-            if (errno == EAGAIN || errno == EWOULDBLOCK) srv_count(i, 0, lines);
-            else srv_drop_client(i, "disconnected");
+            if (errno == EAGAIN || errno == EWOULDBLOCK) srv_count(s, i, 0, lines);
+            else srv_drop_client(s, i, "disconnected");
             continue;
         }
         if ((size_t)n < len) {
@@ -537,20 +681,20 @@ static void srv_deliver(const char *msg, size_t len, int lines, int64_t now)
             c->npending = len - n;
             c->pending_since_us = now;
         }
-        srv_count(i, lines, 0);
+        srv_count(s, i, lines, 0);
     }
 }
 
-static void srv_load_settings(const settings_t *cfg)
+static void srv_load_settings(server_t *s, bool enabled, uint16_t port)
 {
-    if (s_srv.enabled == cfg->srv_enabled && s_srv.port == cfg->srv_port) return;
-    srv_close();
-    s_srv.enabled = cfg->srv_enabled;
-    s_srv.port = cfg->srv_port;
-    s_srv.retry_at_us = 0;
-    s_srv.backoff_ms = BACKOFF_MIN_MS;
+    if (s->enabled == enabled && s->port == port) return;
+    srv_close(s);
+    s->enabled = enabled;
+    s->port = port;
+    s->retry_at_us = 0;
+    s->backoff_ms = BACKOFF_MIN_MS;
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    s_srv.st = (srv_status_t){.state = s_srv.enabled ? FWD_STATE_CONNECTING : FWD_STATE_OFF, .port = s_srv.port};
+    s->st = (srv_status_t){.state = enabled ? FWD_STATE_CONNECTING : FWD_STATE_OFF, .port = port};
     xSemaphoreGive(s_lock);
 }
 
@@ -559,8 +703,9 @@ static void load_settings(void)
 {
     settings_t cfg;
     settings_get(&cfg);
-    srv_load_settings(&cfg);
-    bool active = cfg.srv_enabled;
+    srv_load_settings(&s_srv[SRV_TCP], cfg.srv_enabled, cfg.srv_port);
+    srv_load_settings(&s_srv[SRV_WS], cfg.ws_enabled, cfg.ws_port);
+    bool active = cfg.srv_enabled || cfg.ws_enabled;
     for (int i = 0; i < FWD_DEST_MAX; i++) {
         dest_t *d = &s_dest[i];
         const fwd_dest_t *c = &cfg.fwd[i];
@@ -592,15 +737,17 @@ static void fwd_task(void *arg)
         int64_t now = esp_timer_get_time();
         bool has_ip = wifi_mgr_has_ip();
         for (int i = 0; i < FWD_DEST_MAX; i++) service(&s_dest[i], has_ip, now);
-        srv_service(has_ip, now);
+        for (int k = 0; k < SRV_COUNT; k++) srv_service(&s_srv[k], has_ip, now);
 
         uint32_t qdrop = __atomic_exchange_n(&s_queue_dropped, 0, __ATOMIC_RELAXED);
         if (qdrop) {
             for (int i = 0; i < FWD_DEST_MAX; i++) {
                 if (usable(&s_dest[i])) count(&s_dest[i], 0, qdrop);
             }
-            for (int i = 0; i < SRV_CLIENTS_MAX; i++) {
-                if (s_srv.client[i].sock >= 0) srv_count(i, 0, qdrop);
+            for (int k = 0; k < SRV_COUNT; k++) {
+                for (int i = 0; i < SRV_CLIENTS_MAX; i++) {
+                    if (s_srv[k].client[i].ready) srv_count(&s_srv[k], i, 0, qdrop);
+                }
             }
         }
 
@@ -610,7 +757,7 @@ static void fwd_task(void *arg)
             int lines = count_lines(msg, len);
             now = esp_timer_get_time();
             for (int i = 0; i < FWD_DEST_MAX; i++) deliver(&s_dest[i], msg, len, lines, now);
-            srv_deliver(msg, len, lines, now);
+            for (int k = 0; k < SRV_COUNT; k++) srv_deliver(&s_srv[k], msg, len, lines, now);
             vRingbufferReturnItem(s_queue, msg);
         }
 
@@ -621,8 +768,10 @@ static void fwd_task(void *arg)
                 s_dest[i].st.sent_last_min = s_dest[i].minute_count;
                 s_dest[i].minute_count = 0;
             }
-            s_srv.st.sent_last_min = s_srv.minute_count;
-            s_srv.minute_count = 0;
+            for (int k = 0; k < SRV_COUNT; k++) {
+                s_srv[k].st.sent_last_min = s_srv[k].minute_count;
+                s_srv[k].minute_count = 0;
+            }
             xSemaphoreGive(s_lock);
         }
     }
@@ -633,8 +782,12 @@ void ais_fwd_start(void)
     s_lock = xSemaphoreCreateMutex();
     s_events = settings_subscribe();
     for (int i = 0; i < FWD_DEST_MAX; i++) s_dest[i].sock = -1;
-    s_srv.listen_sock = -1;
-    for (int i = 0; i < SRV_CLIENTS_MAX; i++) s_srv.client[i].sock = -1;
+    for (int k = 0; k < SRV_COUNT; k++) {
+        s_srv[k].name = k == SRV_WS ? "WebSocket server" : "TCP server";
+        s_srv[k].ws = k == SRV_WS;
+        s_srv[k].listen_sock = -1;
+        for (int i = 0; i < SRV_CLIENTS_MAX; i++) s_srv[k].client[i].sock = -1;
+    }
     s_queue = xRingbufferCreate(QUEUE_BYTES, RINGBUF_TYPE_NOSPLIT);
     if (!s_queue) {
         ESP_LOGE(TAG, "no memory for the retransmit queue");
