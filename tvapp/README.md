@@ -8,7 +8,9 @@ the display's web page:
   filters). It's drawn over OpenStreetMap tiles with OpenSeaMap seamarks, not a map-builder chart set. As on the
   display, a yellow arrow at the edge shows where the wind comes from (mph, and the gust when it's 10 or more above),
   and a blue one the waves (height and period).
-- **Right:** the vessels heard in the last 10 minutes, nearest the centre first, and under them a status tile for each source.
+- **Right:** the vessels heard in the last 10 minutes, nearest the centre first, a line each: the country's flag (from
+  flagcdn.com), a pictogram of the type on the map's colour for it, the name, speed and distance. Aids to navigation are
+  on the chart only. Under the list is a status tile for each source.
 - **Left:**
   - The clock.
   - A NOAA tide station's graph, the last 6 hours and the next 24. Each high and low has its time above and its

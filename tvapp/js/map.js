@@ -10,7 +10,7 @@ var MAP = {
   w: 0, h: 0, ctx: null, queued: false,
 };
 var MERC_R = 6378137, MIN_ZOOM = 6, MAX_ZOOM = 17, TILE_PX = 256, TILE_CACHE = 400;
-var MIN_SHIP_LEN = 18, MIN_SHIP_WIDTH = 8, HALO_PX = 2, VECTOR_MINUTES = 6, HEADING_MIN_KN = 1;
+var MIN_SHIP_LEN = 18, MIN_SHIP_WIDTH = 8, HALO_PX = 2, VECTOR_MINUTES = 5, HEADING_MIN_KN = 1;
 var STALE_MOVING_S = 180, STALE_SLOW_S = 420, SLOW_KN = 2;
 // Hulls are true to scale at the display's 2 nm zoom (9.26 m a pixel) and closer.
 var HULL_TRUE_M_PER_PX = 2 * 2 * 1852 / 800;
@@ -244,8 +244,10 @@ function line(g, a, b, color, w, opa, dash) {
 }
 
 // A dashed course vector: where it will be in `minutes`, at most maxPx long.
-function drawVector(g, x, y, deg, kn, minutes, maxPx, color, opa) {
-  var len = Math.min(kn * 1852 * minutes / 60 / mPerPx(), maxPx), a = deg * Math.PI / 180;
+// A dashed line to where the vessel will be in `minutes` at its speed and course, true to the map's
+// scale (only kept from running absurdly far off screen).
+function drawVector(g, x, y, deg, kn, minutes, color, opa) {
+  var len = Math.min(kn * 1852 * minutes / 60 / mPerPx(), 4000), a = deg * Math.PI / 180;
   var b = [x + Math.sin(a) * len, y - Math.cos(a) * len];
   line(g, [x, y], b, MARK.white, 2 + 2 * HALO_PX, opa * 0.85, [8, 6]);
   line(g, [x, y], b, color, 2, opa, [8, 6]);
@@ -286,7 +288,7 @@ function drawVessel(g, v, x, y, opa) {
     return 10;
   }
   if (isAircraft(v)) { // an AIS SAR aircraft: an orange aeroplane along its course
-    if (v.cog !== undefined && moving) drawVector(g, x, y, v.cog, v.sog, VECTOR_MINUTES, 160, SAR_COLOR, opa);
+    if (v.cog !== undefined && moving) drawVector(g, x, y, v.cog, v.sog, VECTOR_MINUTES, SAR_COLOR, opa);
     var plane = [pPoly([[0, -14], [2.5, -10], [2.5, 10], [-2.5, 10], [-2.5, -10]], SAR_COLOR),
                  pPoly([[-2, -4], [2, -4], [13, 1], [13, 3.5], [-13, 3.5], [-13, 1]], SAR_COLOR),
                  pPoly([[-1.5, 6], [1.5, 6], [6, 10], [6, 12], [-6, 12], [-6, 10]], SAR_COLOR)];
@@ -305,7 +307,9 @@ function drawVessel(g, v, x, y, opa) {
     wid = Math.min(Math.max(wm / hull, MIN_SHIP_WIDTH), len * 0.6);
     if (scaled > MIN_SHIP_LEN) { offY = -(da - db) / 2 / hull; offX = (dd - dc) / 2 / hull; }
   }
-  if (v.cog !== undefined && moving) drawVector(g, x, y, v.cog, v.sog, VECTOR_MINUTES, 160, color, opa);
+  // Its course over the ground, or if it gives none, its heading: where it'll be in 5 minutes. Not under 1 kn.
+  var course = v.cog !== undefined ? v.cog : v.heading;
+  if (course !== undefined && moving) drawVector(g, x, y, course, v.sog, VECTOR_MINUTES, color, opa);
   if (hasDir) {
     var hl = len / 2, hw = wid / 2, sh = -hl + Math.min(wid * 1.2, len * 0.4);
     var pts = partsPlace([pPoly([[offX, offY - hl], [offX + hw, offY + sh], [offX + hw, offY + hl], [offX - hw, offY + hl], [offX - hw, offY + sh]])], dir, x, y)[0].p;
@@ -365,11 +369,12 @@ function vesselLabel(v) {
   if (isAton(v)) return f.label_name ? v.name || "" : "";
   if (isAircraft(v)) {
     var an = f.label_name ? (v.name || (v.type === "SAR aircraft" ? "SAR" : "Aircraft") + " " + v.mmsi) : "";
-    var l2 = [v.alt_m !== undefined ? Math.round(v.alt_m * 3.28084) + " ft" : "", f.label_speed && v.sog !== undefined ? Math.round(v.sog) + " kn" : ""].filter(Boolean).join(", ");
+    var l2 = [v.alt_m !== undefined ? Math.round(v.alt_m * 3.28084) + " ft" : "", f.label_speed && v.sog >= HEADING_MIN_KN ? Math.round(v.sog) + " kn" : ""].filter(Boolean).join(", ");
     return [an, l2].filter(Boolean).join("\n");
   }
   var name = f.label_name ? (v.name || String(v.mmsi)) : "";
-  return [name, f.label_speed && v.sog !== undefined ? v.sog.toFixed(1) + " kn" : ""].filter(Boolean).join("\n");
+  // No speed under 1 kn (moored, anchored, drifting): one line, so more labels fit close together.
+  return [name, f.label_speed && v.sog >= HEADING_MIN_KN ? v.sog.toFixed(1) + " kn" : ""].filter(Boolean).join("\n");
 }
 
 function passesFilter(v) {

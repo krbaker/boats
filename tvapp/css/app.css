@@ -26,7 +26,7 @@ section.grow:after { content:""; position:absolute; left:0; right:0; bottom:0; h
 #date { color:var(--muted); font-size:22px; }
 #tide_graph { display:block; width:100%; height:240px; }
 #tide_graph[hidden] { display:none; }
-#fc_info p { margin:8px 0 0; font-size:19px; }
+#fc_info p { margin:6px 0 0; font-size:16px; line-height:1.3; }
 #fc_info p b { color:var(--fg); }
 .wx_top { display:flex; align-items:center; gap:10px; margin:-4px 0 2px; }
 #wx_icon { width:72px; height:72px; flex:none; }
@@ -46,6 +46,8 @@ h2.fc_head { display:flex; align-items:center; overflow:visible; }
 .alert { border-radius:8px; padding:6px 10px; margin:4px 0 8px; font-size:19px; }
 .alert.bad { background:#5a1820; border:2px solid var(--bad); }
 .alert.warn { background:#4a3a14; border:2px solid var(--warn); }
+#fc_info .alert { font-size:15px; padding:3px 8px; margin:2px 0 6px; }
+#fc_info .hint { font-size:15px; margin-top:6px; }
 
 /* ---- Middle: map ---- */
 #map_wrap { flex:1 1 auto; position:relative; min-width:0; margin:20px 0; border-radius:12px; overflow:hidden; background:var(--bg); }
@@ -71,13 +73,15 @@ h2.fc_head { display:flex; align-items:center; overflow:visible; }
 .src.late { border-color:var(--warn); color:var(--warn); background:#4a3a14; }
 .src.old { border-color:var(--bad); color:var(--bad); background:#5a1820; }
 #vessel_list { flex:1 1 auto; min-height:0; overflow:hidden; margin-top:10px; }
-.v { background:var(--card); border-radius:10px; padding:7px 12px; margin-bottom:6px; }
-.v .l1, .v .l2 { display:flex; justify-content:space-between; gap:10px; white-space:nowrap; }
-.v .l1 b { overflow:hidden; text-overflow:ellipsis; }
-.v .l2 { color:var(--muted); font-size:18px; }
-.v .l2 .t { overflow:hidden; text-overflow:ellipsis; }
-.v .cc { display:inline-block; min-width:34px; font-size:15px; font-weight:700; color:var(--fg); background:#33475e;
-         border-radius:4px; padding:0 4px; margin-right:6px; text-align:center; }
+/* A vessel: flag, type pictogram, name, then speed and distance in their own right-aligned columns. */
+.v { display:flex; align-items:center; gap:7px; background:var(--card); border-radius:8px; padding:5px 8px; margin-bottom:4px;
+     white-space:nowrap; font-size:20px; }
+.v .fl { width:32px; height:24px; flex:none; border-radius:3px; }
+.v .ty { width:34px; height:26px; flex:none; border-radius:6px; display:flex; align-items:center; justify-content:center; }
+.v .ty svg { width:24px; height:24px; fill:#fff; }
+.v b { flex:1 1 auto; min-width:0; overflow:hidden; } /* sized by fitNames() to fit a 20-character name */
+.v .kn { width:72px; flex:none; text-align:right; color:var(--muted); font-size:18px; }
+.v .nm { width:78px; flex:none; text-align:right; }
 
 /* ---- Settings ---- */
 #settings { position:fixed; left:0; top:0; width:1920px; height:1080px; background:rgba(5,12,20,.88); display:flex;

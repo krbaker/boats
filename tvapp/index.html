@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="css/app.css">
 <!-- Samsung's TV web APIs (used to keep the screen saver off). Not there in a desktop browser: harmless. -->
 <script src="$WEBAPIS/webapis/webapis.js"></script>
+<style id="name_fit"></style>
 </head>
 <body>
 <div id="app">
@@ -48,7 +49,6 @@
   <!-- ===================== Right: vessels ===================== -->
   <aside id="right">
     <h2>Vessels <span id="vessel_count" class="muted"></span></h2>
-    <div class="hint">Heard in the last 10 minutes, nearest the centre first.</div>
     <div id="vessel_list"></div>
     <!-- Every source's data age, coloured by how late it is for that source: filled in by showFeed() -->
     <div id="feeds"></div>

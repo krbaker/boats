@@ -167,6 +167,13 @@ def obs_json():
             "cloudLayers": [{"amount": "FEW"}, {"amount": "SCT"}], "presentWeather": []}})
     return json.dumps({"features": feats})
 
+FLAG_COL = {"us": (60, 59, 110), "mh": (0, 56, 147), "lr": (191, 10, 48)}
+def flag_png(u):  # a plain stand-in flag, coloured by country
+    c = u.rsplit("/", 1)[1][:2]
+    im = Image.new("RGB", (32, 24), FLAG_COL.get(c, (200, 200, 200)))
+    ImageDraw.Draw(im).rectangle([0, 0, 13, 11], fill=(255, 255, 255))
+    b = io.BytesIO(); im.save(b, "PNG"); return b.getvalue()
+
 def route(r):
     u = r.request.url
     if "api.weather.gov/points/" in u:
@@ -180,6 +187,7 @@ def route(r):
     if "data.aishub.net" in u:
         HUB_URLS.append(u); return r.fulfill(body=aishub_json(), content_type="application/json")
     if "tile.openstreetmap" in u: return r.fulfill(body=tile_png(), content_type="image/png")
+    if "flagcdn.com" in u: return r.fulfill(body=flag_png(u), content_type="image/png")
     if "openseamap" in u: return r.fulfill(body=empty_png(), content_type="image/png")
     if "mdapi" in u: return r.fulfill(body=json.dumps({"stations": [{"name": "Seattle"}]}), content_type="application/json")
     if "product=wind" in u:
@@ -246,6 +254,7 @@ def main():
         page.wait_for_timeout(4000)
         state = page.evaluate("""() => ({
           vessels: MAP.vessels.map(v => [v.mmsi, v.name, v.type, v.class, v.beacon_active]),
+          list: [].map.call(document.querySelectorAll('#vessel_list .v'), e => (e.querySelector('img.fl') ? e.querySelector('img.fl').src.slice(-6, -4) : '--') + ' ' + e.querySelector('b').textContent + ' ' + e.querySelector('.ty').title),
           met: MAP.met.map(m => [m.mmsi, m.wind_kn, m.wind_dir, m.air_c, m.pressure_hpa, m.stale]),
           feed: [].map.call(document.querySelectorAll('#feeds .src'), function (e) { return e.dataset.src + ':' + e.className.replace('src ', '') + ':' + e.textContent; }).join(' '),
           range: document.getElementById('map_range').textContent,
@@ -305,6 +314,23 @@ def main():
         if not (res["no sensor"][0] == "buoy" and "no wind reported at station 8638610" in res["no sensor"][2]): wf.append(res["no sensor"])
         if not (res["no buoy"][0] == "obs"): wf.append(res["no buoy"])
         print("wind priority:", "ok" if not wf else wf)
+
+        # ---- names: one size that fits a 20-character name; wider ones shrink on their own, none cut off ----
+        names = page.evaluate("""() => {
+          const now = Date.now(), t = Math.floor(now / 1000);
+          [[367900001, 'MSC MEDITERRANEAN SH', 47.60, -122.34], [367900002, 'WWWWWWWWWWWWWWWWWWWW', 47.61, -122.35]].forEach(function (x) {
+            AIS.update(AIS.fromAishub({MMSI: x[0], TIME: t, LATITUDE: x[2] * 600000, LONGITUDE: x[3] * 600000, SOG: 50, COG: 900, HEADING: 90,
+                                       NAVSTAT: 0, NAME: x[1], TYPE: 70}), now);
+          });
+          refresh();
+          const rows = [].map.call(document.querySelectorAll('#vessel_list .v b'), b => [b.textContent, getComputedStyle(b).fontSize, b.scrollWidth <= b.clientWidth]);
+          return { px: NAME_FIT.px, col: NAME_FIT.col, cut: rows.filter(r => !r[2]), long: rows.filter(r => r[0].length === 20) };
+        }""")
+        lab = page.evaluate("""() => { const by = {}; MAP.vessels.forEach(v => by[v.mmsi] = v);
+          return [vesselLabel(by[338222333]), vesselLabel(by[366123000])]; }""")
+        print("labels:", "ok" if lab[0] == "FISH ON" and lab[1] == "WALLA WALLA\n15.2 kn" else ("FAIL", lab))
+        print("names:", "ok" if not names["cut"] and names["px"] < 20 else "FAIL", names)
+        page.screenshot(path=str(OUT / "tv_main.png"))
         page.screenshot(path=str(OUT / "tv_main.png"))
 
         page.keyboard.press("Enter")       # settings

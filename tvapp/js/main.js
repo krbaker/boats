@@ -170,21 +170,79 @@ function nmFrom(lat, lon) {
   return 2 * 3440.065 * Math.asin(Math.sqrt(a));
 }
 
+// ---- The vessel list: a line each, flag, type, name, speed and distance ----
+// A white pictogram for the type on the map's colour for it (SAR aircraft and AIS-SART/MOB/EPIRB their own).
+var H = '<path d="M2 15h20l-3.5 5h-13z"/>'; // a hull, side on
+var TYPE_ICON = {
+  cargo: H + '<path d="M4 10h4.5v4H4zM9.5 10H14v4H9.5zM9.5 5.5H14v3.5H9.5zM15 7.5h4.5V14H15z"/>',
+  tanker: H + '<path d="M3 11.5h3.5a2 2 0 0 1 0-.5 2.5 2.5 0 0 1 5 0 2.5 2.5 0 0 1 5 0h0V14H3zM17 7h3v7h-3z"/>',
+  passenger: H + '<path d="M4 10.5h16V14H4zM6.5 6.5h11v3h-11zM10.5 2.5h3v3h-3z"/>',
+  sailing: '<path d="M11 1.5h1.4v13H11zM12.4 2.5L20 14h-7.6zM10 5.5L4 14h6z"/><path d="M3 15.5h18l-3 4.5H6z"/>',
+  pleasure: H + '<path d="M7 14l3.5-4.5H17l1.5 4.5z"/>',
+  fishing: '<path d="M1.5 12c3.5-6 10.5-6.5 15 0-4.5 6.5-11.5 6-15 0zM16 12l6.5-5v10z"/>',
+  tug: H + '<path d="M6 8.5h8V14H6zM15 11h4.5v3H15zM8 4h2.5v4H8z"/>',
+  hsc: '<path d="M6 14h16l-4 4.5H8.5zM9.5 14l3-3.5h6l2 3.5z"/><path d="M1.5 11.5h5M1 14.5h3.5M2 17.5h4" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/>',
+  service: H + '<path d="M6.5 14l2-5h7l2 5zM11 4.5h2V8.5h-2z"/><path d="M7 3.5l2 1.5M17 3.5l-2 1.5" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/>',
+  aircraft: '<path d="M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5z"/>',
+  beacon: '<circle cx="12" cy="12" r="8" fill="none" stroke="#fff" stroke-width="2.4"/><path d="M6.3 6.3l11.4 11.4M17.7 6.3L6.3 17.7" fill="none" stroke="#fff" stroke-width="2.4"/>',
+  other: H + '<path d="M8 14V9.5h7V14z"/>'
+};
+function typeIcon(v) {
+  var t = v.ship_type || 0;
+  if (isBeacon(v)) return ["beacon", "#d42020"];
+  if (isAircraft(v)) return ["aircraft", SAR_COLOR];
+  var k = t >= 70 && t <= 79 ? "cargo" : t >= 80 && t <= 89 ? "tanker" : t >= 60 && t <= 69 ? "passenger" : t === 36 ? "sailing" :
+          t === 37 ? "pleasure" : t === 30 ? "fishing" : t === 31 || t === 32 || t === 52 ? "tug" : t >= 40 && t <= 49 ? "hsc" :
+          t >= 50 && t <= 59 ? "service" : "other";
+  return [k, shipColor(t)];
+}
+// Flags from flagcdn.com, as mapbuilder/make_flags.py takes them for the display's card; none for an unknown MID.
+function flagImg(v) {
+  return v.flag ? '<img class="fl" src="https://flagcdn.com/32x24/' + encodeURIComponent(v.flag) + '.png" alt="" onerror="this.style.visibility=\'hidden\'">' :
+    '<span class="fl"></span>';
+}
+function vesselRow(v) {
+  var ic = typeIcon(v);
+  return '<div class="v">' + flagImg(v) + '<span class="ty" style="background:' + ic[1] + '" title="' + esc(v.type || "") + '">' +
+    '<svg viewBox="0 0 24 24">' + TYPE_ICON[ic[0]] + "</svg></span><b>" + esc(v.name || v.mmsi) + '</b><span class="kn">' +
+    (v.sog !== undefined ? v.sog.toFixed(v.sog < 100 ? 1 : 0) + " kn" : "") + '</span><span class="nm">' + (isFinite(v.nm) ? v.nm.toFixed(2) + " nm" : "—") + "</span></div>";
+}
+
+// Every name in one size, the one that fits AIS's longest (20 characters) in the name column: 20 of
+// the average capital, measured in the list's own font. A name of unusually wide letters (WWW...) that
+// still doesn't fit is taken down a little more on its own, so none is ever cut off.
+var NAME_FIT = { col: 0, px: 20 };
+function fitNames() {
+  var names = $("vessel_list").querySelectorAll(".v b");
+  if (!names.length) return;
+  var col = names[0].clientWidth;
+  if (col && col !== NAME_FIT.col) {
+    var cs = getComputedStyle(names[0]), g = document.createElement("canvas").getContext("2d");
+    g.font = "bold 100px " + cs.fontFamily;
+    var perChar = g.measureText("ABCDEFGHIJKLMNOPQRSTUVWXYZ").width / 26 / 100; // in ems
+    NAME_FIT.col = col;
+    NAME_FIT.px = Math.max(10, Math.min(20, Math.floor(col / (20 * perChar) * 10) / 10));
+    document.getElementById("name_fit").textContent = ".v b { font-size:" + NAME_FIT.px + "px; }";
+  }
+  for (var i = 0; i < names.length; i++) {
+    var b = names[i];
+    b.style.fontSize = "";
+    if (b.scrollWidth > b.clientWidth) b.style.fontSize = Math.floor(NAME_FIT.px * b.clientWidth / b.scrollWidth * 10) / 10 + "px";
+  }
+}
+
 function refresh() {
   var now = Date.now(), all = AIS.list(now);
   MAP.vessels = all;
   MAP.met = AIS.metList(now);
   mapRedraw();
-  var list = all.filter(function (v) { return v.age_s < 600; });
+  var list = all.filter(function (v) { return v.age_s < 600 && !isAton(v); }); // buoys and beacons are on the chart only
   list.forEach(function (v) { v.nm = nmFrom(v.lat, v.lon); });
   list.sort(function (a, b) { return a.nm - b.nm; });
   $("vessel_count").textContent = list.length ? "(" + list.length + ")" : "";
-  $("vessel_list").innerHTML = list.length ? list.slice(0, 40).map(function (v) {
-    var cc = v.flag ? '<span class="cc">' + esc(v.flag.toUpperCase()) + "</span>" : "";
-    return '<div class="v"><div class="l1"><b>' + esc(v.name || v.mmsi) + "</b><span>" +
-      (isFinite(v.nm) ? v.nm.toFixed(2) + " nm" : "—") + '</span></div><div class="l2"><span class="t">' + cc +
-      esc(v.type || v.class || "") + "</span><span>" + (v.sog !== undefined ? v.sog.toFixed(1) + " kn" : "") + "</span></div></div>";
-  }).join("") : '<div class="hint">' + (CFG.ws_url || CFG.aishub_key ? "None heard yet." : "No AIS source: press OK to set one.") + "</div>";
+  $("vessel_list").innerHTML = list.length ? list.slice(0, 40).map(vesselRow).join("") :
+    '<div class="hint">' + (CFG.ws_url || CFG.aishub_key ? "None heard yet." : "No AIS source: press OK to set one.") + "</div>";
+  fitNames();
   showFeed();
 }
 

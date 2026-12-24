@@ -457,6 +457,11 @@ function fetchAlerts() {
         .map(function (p) { return { event: p.event || "", headline: p.headline || "", ends: Date.parse(p.ends || p.expires || "") / 1000 }; });
     });
 }
+// "Mon 7 PM", or "Mon 7:30 PM": short, so an advisory fits its line.
+function untilText(t) {
+  var d = new Date(t * 1000);
+  return d.toLocaleString([], d.getMinutes() ? { weekday: "short", hour: "numeric", minute: "2-digit" } : { weekday: "short", hour: "numeric" });
+}
 function showForecast() {
   var sec = document.getElementById("fc_sec"), el = document.getElementById("fc_info"), f = PANEL.forecast;
   sec.hidden = !CFG.wx_zone;
@@ -466,7 +471,7 @@ function showForecast() {
   var html = (PANEL.alerts || []).map(function (a) {
     var bad = /warning/i.test(a.event);
     return '<div class="alert ' + (bad ? "bad" : "warn") + '"><b>' + esc(a.event) + "</b>" +
-      (isFinite(a.ends) && a.ends ? " until " + esc(new Date(a.ends * 1000).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" })) : "") + "</div>";
+      (isFinite(a.ends) && a.ends ? " until " + esc(untilText(a.ends)) : "") + "</div>";
   }).join("");
   if (!f) { el.innerHTML = html + '<div class="hint">' + esc(PANEL.errors.forecast || "Loading…") + "</div>"; return; }
   if (!(PANEL.alerts || []).length) html += f.headlines.map(function (h) { return '<div class="alert warn">' + esc(h) + "</div>"; }).join("");
