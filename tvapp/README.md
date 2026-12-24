@@ -19,6 +19,12 @@ the display's web page:
   on the chart only. Aircraft inside the map's view are mixed in by distance: the flag of the country its ICAO address
   belongs to, a pictogram of its kind, the airline's logo (from its callsign's ICAO designator, Jxck-S/airline-logos via
   jsDelivr), callsign, altitude, speed and distance.
+  Emergencies go first, in red with their details open: a vessel that sent a MAYDAY safety message (type 14) in the last
+  hour (one not otherwise heard is listed without a position), an active AIS-SART/MOB/EPIRB (navigational status 14, or a
+  safety message saying ACTIVE in the last 10 minutes), and an aircraft squawking 7500/7600/7700 or giving an ADS-B
+  emergency status, listed even when outside the view. A vessel that sent a PAN PAN (type 14) in the last hour, or whose
+  navigational status is Aground, is yellow but stays in its place, its details shown only when picked. On the map,
+  emergencies are drawn over everything and labelled first, the yellow ones next, and neither is hidden by the filters.
   Under the list is a status tile for each source.
 - **Left:**
   - The clock.

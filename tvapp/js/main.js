@@ -315,6 +315,19 @@ var NAV_STATUS = ["Under way (engine)", "At anchor", "Not under command", "Restr
   "AIS-SART", "Not defined"];
 var AC_CATEGORY = { A1: "Light", A2: "Small", A3: "Large", A4: "Large (B757)", A5: "Heavy", A6: "High performance", A7: "Rotorcraft",
   B1: "Glider", B2: "Lighter than air", B3: "Parachutist", B4: "Ultralight", B6: "Drone", B7: "Space vehicle" };
+// An emergency: an aircraft squawking 7500 / 7600 / 7700 (or broadcasting an emergency); an active
+// AIS-SART, MOB or EPIRB, a vessel whose status is "AIS-SART active", or one that sent a MAYDAY in the
+// last hour. They go first in the list, in red, with their details open.
+function isEmergency(v) { return alertLevel(v) === 2; }
+function warningText(v) { return v.panpan ? "PAN PAN: " + v.panpan : "Aground"; }
+var SQUAWK_MEANS = { "7500": "Hijack", "7600": "Radio failure", "7700": "Emergency" };
+var ADSB_EMERG_MEANS = { general: "Emergency", nordo: "Radio failure", unlawful: "Unlawful interference", downed: "Aircraft down" };
+function emergencyText(v) {
+  if (!v.mmsi) return (SQUAWK_MEANS[v.squawk] || ADSB_EMERG_MEANS[v.emergencyKind] || "Emergency") + (v.squawk ? " · squawk " + v.squawk : "");
+  if (v.distress) return "MAYDAY: " + v.distress;
+  if (isBeacon(v)) { var p = Math.floor(v.mmsi / 1e6); return (p === 970 ? "AIS-SART" : p === 972 ? "MOB" : "EPIRB") + " active"; }
+  return "AIS-SART active";
+}
 function rowKey(v) { return v.mmsi ? "v" + v.mmsi : "a" + v.hex; }
 function pickStart() {
   PICK.on = true; PICK.open = false; PICK.idx = 0; PICK.key = "";
@@ -366,6 +379,8 @@ function agoShort(s) { return s < 90 ? Math.round(s) + " s ago" : s < 5400 ? Mat
 // The expanded row's lines.
 function details(v) {
   var L = [], at = isFinite(v.nm) && v.lat !== undefined ? v.nm.toFixed(2) + " nm at " + deg3(bearingFrom(v.lat, v.lon)) + " from the centre" : "";
+  var lv = alertLevel(v);
+  if (lv) L.push("⚠ " + (lv === 2 ? emergencyText(v) : warningText(v)));
   if (v.mmsi) {
     L.push([v.type || "", v.class && v.class !== "?" ? "Class " + v.class : ""].filter(Boolean).join(" · "));
     L.push(["MMSI " + v.mmsi, v.imo ? "IMO " + v.imo : "", v.callsign ? "Call sign " + v.callsign : ""].filter(Boolean).join(" · "));
@@ -396,11 +411,11 @@ function details(v) {
     L.push([v.ground ? "On the ground" : v.alt_ft !== undefined ? thousands(v.alt_ft) + " ft" : "",
             v.vrate ? (v.vrate > 0 ? "climbing " : "descending ") + thousands(Math.abs(v.vrate)) + " ft/min" : ""].filter(Boolean).join(" · "));
     L.push([v.gs_kn !== undefined ? Math.round(v.gs_kn) + " kn" : "", v.track !== undefined ? "track " + deg3(v.track) : ""].filter(Boolean).join(" · "));
-    if (v.squawk) L.push("Squawk " + v.squawk + (v.emergency ? " · EMERGENCY" : ""));
+    if (v.squawk && !v.emergency) L.push("Squawk " + v.squawk);
     L.push(at);
     L.push("Position " + agoShort(v.age_s) + " · adsb.fi");
   }
-  return '<div class="det">' + L.filter(Boolean).map(function (l) { return "<div>" + esc(l) + "</div>"; }).join("") + "</div>";
+  return '<div class="det' + (lv === 2 ? " emerg" : lv ? " warn" : "") + '">' + L.filter(Boolean).map(function (l) { return "<div>" + esc(l) + "</div>"; }).join("") + "</div>";
 }
 
 function refresh() {
@@ -410,10 +425,11 @@ function refresh() {
   MAP.aircraft = CFG.adsb ? adsbList(now) : [];
   mapRedraw();
   var list = all.filter(function (v) { return v.age_s < 600 && !isAton(v); }); // buoys and beacons are on the chart only
-  var planes = MAP.aircraft.filter(function (a) { return inView(a.lat, a.lon); });
+  var planes = MAP.aircraft.filter(function (a) { return a.emergency || inView(a.lat, a.lon); }); // an emergency even out of view
   list = list.concat(planes);
   list.forEach(function (v) { v.nm = nmFrom(v.lat, v.lon); });
-  list.sort(function (a, b) { return a.nm - b.nm; });
+  list.forEach(function (v) { v.emerg = isEmergency(v); });
+  list.sort(function (a, b) { return (b.emerg - a.emerg) || (a.nm - b.nm); }); // emergencies first, then the nearest
   var ships = list.length - planes.length;
   $("vessel_count").textContent = (ships ? "(" + ships + ")" : "") + (planes.length ? " · Aircraft (" + planes.length + ")" : "");
   list = list.slice(0, 100);
@@ -429,9 +445,9 @@ function refresh() {
   }
   PICK.rows = list;
   $("vessel_list").innerHTML = list.length ? list.map(function (v, n) {
-    var html = v.mmsi ? vesselRow(v) : aircraftRow(v);
-    if (PICK.on && n === PICK.idx) html = html.replace('<div class="v', '<div class="v sel' + (PICK.open ? " open" : "")) + (PICK.open ? details(v) : "");
-    return html;
+    var html = v.mmsi ? vesselRow(v) : aircraftRow(v), picked = PICK.on && n === PICK.idx;
+    var open = v.emerg || (picked && PICK.open); // an emergency's details are always open
+    return html.replace('<div class="v', '<div class="v' + (picked ? " sel" : "") + (v.emerg ? " emerg" : alertLevel(v) ? " warn" : "") + (open ? " open" : "")) + (open ? details(v) : "");
   }).join("") : '<div class="hint">' + (CFG.ws_url || CFG.aishub_key ? "None heard yet." : "No AIS source: hold OK for settings.") + "</div>";
   fitNames();
   if (PICK.on) { // keep the picked row in sight, with a row of the list above it where there is one

@@ -63,6 +63,9 @@ def t18(mmsi, lat, lon, sog, cog, hdg=511):
     return sentences(Bits().put(18, 6).put(0, 2).put(mmsi, 30).put(0, 8).put(int(sog * 10), 10).put(0, 1)
                      .put(deg(lon), 28).put(deg(lat), 27).put(int(cog * 10), 12).put(hdg, 9).put(0, 6).put(0, 2).put(0, 8).put(0, 20))
 
+def t14(mmsi, text):
+    return sentences(Bits().put(14, 6).put(0, 2).put(mmsi, 30).put(0, 2).str(text, len(text)))
+
 def t24a(mmsi, name):
     return sentences(Bits().put(24, 6).put(0, 2).put(mmsi, 30).put(0, 2).str(name, 20))
 
@@ -102,6 +105,10 @@ SCENE += t21(993672073, 24, "DUWAMISH LT 2", 47.592, -122.37)
 SCENE += t21(993672074, 9, "N CARDINAL", 47.615, -122.48, virtual=True)
 SCENE += t9(111366001, 47.66, -122.39, 300, 110, 200)
 SCENE += t1(970123456, 47.61, -122.455, 1.0, 90, 511, nav=14)
+SCENE += t5(367777000, "LUCKY STRIKE", "WLS1", 37, 10, 4, 2, 2, "") + t1(367777000, 47.62, -122.41, 2.0, 0, 511)
+SCENE += t14(367777000, "MAYDAY TAKING ON WATER")
+SCENE += t14(367555000, "PAN PAN ENGINE FAILURE")
+SCENE += t5(367888000, "ROCKY", "WRK1", 37, 8, 3, 2, 2, "") + t1(367888000, 47.605, -122.43, 0, 0, 511, nav=6)
 SCENE += t8met(3669999, 47.635, -122.46, 18, 200, 9.5)
 
 
@@ -389,6 +396,28 @@ def main():
           return [a, b, c, ADSB.offsets.length]; }""")
         if snap != [1001500, 1006200, 1011200, 3]: bad.append(("snapshot", snap))
         print("aircraft:", "ok" if not bad else ("FAIL", bad), ADSB_URLS[:1], ac["count"])
+        em = page.evaluate("""() => [].map.call(document.querySelectorAll('#vessel_list > div'), e => e.className + ':' +
+                 ((e.querySelector('b') || {}).firstChild || {textContent: e.textContent.slice(0, 40)}).textContent).slice(0, 6)""")
+        # Emergencies lead the list, red, with their details open: the MAYDAY, the SART and the 7700 squawk (in distance order).
+        heads = [x.split(":")[0] for x in em[:6]]
+        eok = (heads[0::2] == ["v emerg open", "v emerg open", "v emerg open ac"] and all(h.startswith("det emerg") for h in heads[1::2])
+               and "LUCKY STRIKE" in em[0] and "MAYDAY TAKING ON WATER" in em[1] and "BAD7700" in em[4] and "Emergency" in em[5])
+        print("emergencies:", "ok" if eok else ("FAIL", em))
+        wn = page.evaluate("""() => { const rows = [].map.call(document.querySelectorAll('#vessel_list > div'), e => e.className + ':' +
+                 ((e.querySelector('b') || {}).firstChild || {textContent: ''}).textContent);
+          const order = [], keep = [drawVessel, drawAdsb];  // the map's drawing order
+          drawVessel = function (g, v, x, y, o) { order.push(v.name || String(v.mmsi)); return keep[0](g, v, x, y, o); };
+          drawAdsb = function (g, a, x, y, o) { order.push(a.flight); return keep[1](g, a, x, y, o); };
+          mapDraw(); drawVessel = keep[0]; drawAdsb = keep[1];
+          const v = AIS.list(Date.now()).filter(x => x.mmsi === 367555000)[0]; v.nm = 1;
+          return { rows: rows, order: order, det: details(v).replace(/<[^>]+>/g, '|') }; }""")
+        # Warnings are yellow in their place, closed; the map draws emergencies last (on top), warnings just under them.
+        rows = wn["rows"]; ri = lambda n: next((i for i, r in enumerate(rows) if r.endswith(":" + n)), -1)
+        top = wn["order"][-5:]
+        wok = (rows[ri("TUG ROSE")].startswith("v warn") and rows[ri("ROCKY")].startswith("v warn") and ri("TUG ROSE") > 6
+               and "open" not in rows[ri("ROCKY")] and top[1] == "ROCKY" and "TUG ROSE" not in wn["order"][:-4]  # (TUG ROSE is off the view)
+               and set(top[2:]) == {"LUCKY STRIKE", "SART FROM HUB", "BAD7700"} and "⚠ PAN PAN: PAN PAN ENGINE FAILURE" in wn["det"])
+        print("warnings:", "ok" if wok else ("FAIL", rows, wn["order"], wn["det"][:60]))
         det = page.evaluate("""() => { const v = AIS.list(Date.now()).filter(x => x.mmsi === 366123000)[0]; v.nm = 1;
           return details(v).replace(/<[^>]+>/g, '|'); }""")
         dok = "Length 459 ft · beam 98 ft · draught 18 ft" in det and "IMO 8106761" in det

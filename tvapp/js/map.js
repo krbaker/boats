@@ -268,6 +268,15 @@ function ring(g, x, y, r, color, w, opa) {
   g.beginPath(); g.arc(x, y, r, 0, 2 * Math.PI); g.stroke(); g.globalAlpha = 1;
 }
 
+// How urgent a target is: 2 an emergency (an aircraft squawking 7500 / 7600 / 7700 or broadcasting an
+// emergency; a vessel's MAYDAY in the last hour, an active AIS-SART / MOB / EPIRB), 1 a warning (a PAN PAN
+// in the last hour, or a vessel aground), else 0. The list colours them red and yellow; the map draws and
+// labels them first.
+function alertLevel(v) {
+  if (!v.mmsi) return v.emergency ? 2 : 0;
+  if (v.beacon_active || v.sart_active || v.distress) return 2;
+  return v.panpan || v.nav_status === 6 ? 1 : 0;
+}
 function isBeacon(v) { var p = Math.floor(v.mmsi / 1e6); return p === 970 || p === 972 || p === 974; }
 function isAton(v) { return v.class === "Aid to navigation"; }
 function isAircraft(v) { return v.type === "SAR aircraft" || v.type === "Aircraft"; }
@@ -463,7 +472,7 @@ function mapDraw() {
   var placed = [];
   MAP.vessels.forEach(function (v) {
     if (v.lat === undefined) return;
-    var pass = passesFilter(v);
+    var pass = passesFilter(v) || alertLevel(v) > 0; // never filter out an emergency or warning
     if (!pass && f.mode === "vessel") return;
     var stale = vesselStale(v);
     var prio = isAton(v) ? -200000 : isBeacon(v) ? 1e6 :
@@ -471,11 +480,14 @@ function mapDraw() {
     if (stale && !isBeacon(v) && !isAton(v)) prio -= 100000;
     var layer = isBeacon(v) ? 4e6 + prio : isAton(v) ? -1e6 + prio : isAircraft(v) ? 3e6 + prio :
       (stale ? 0 : v.sog >= HEADING_MIN_KN ? 2 : 1) * 1e6 + prio;
+    var lv = alertLevel(v);
+    if (lv) { prio += lv * 1e7; layer = (lv + 4) * 1e8 + prio; } // over everything, and labelled first
     placed.push({ v: v, prio: prio, layer: layer, labelled: pass, opa: stale ? 0.5 : 1 });
   });
   MAP.aircraft.forEach(function (a) { // over the vessels, lowest first; emergencies on top of everything
-    var prio = a.emergency ? 1e6 : -100000 - (a.alt_ft || 0) / 1000 - (a.stale ? 1000 : 0);
-    placed.push({ a: a, prio: prio, layer: (a.emergency ? 4e6 : 3e6) + prio, labelled: true, opa: a.stale ? 0.5 : 1 });
+    var prio = -100000 - (a.alt_ft || 0) / 1000 - (a.stale ? 1000 : 0), lv = alertLevel(a);
+    if (lv) prio += lv * 1e7;
+    placed.push({ a: a, prio: prio, layer: lv ? (lv + 4) * 1e8 + prio : 3e6 + prio, labelled: true, opa: a.stale ? 0.5 : 1 });
   });
   placed.sort(function (p, q) { return p.layer - q.layer; });
   placed.forEach(function (p) {

@@ -38,7 +38,7 @@ function adsbFrom(a, nowMs) {
   var age = typeof a.seen_pos === "number" ? a.seen_pos : a.seen || 0, kind = adsbKind(a.category);
   if (age > ADSB_EXPIRY_S || kind === ADSB_KIND.SURFACE) return null;
   var o = { hex: String(a.hex || "").replace(/^~/, ""), flight: String(a.flight || "").trim(), reg: a.r || "", type: a.t || "",
-            kind: kind, category: a.category || "", lat: a.lat, lon: a.lon, rlat: a.lat, rlon: a.lon, pos_ms: nowMs - age * 1000, emergency: adsbEmergency(a), squawk: a.squawk };
+            kind: kind, category: a.category || "", lat: a.lat, lon: a.lon, rlat: a.lat, rlon: a.lon, pos_ms: nowMs - age * 1000, emergency: adsbEmergency(a), emergencyKind: a.emergency, squawk: a.squawk };
   if (a.alt_baro === "ground") o.ground = true;
   else if (typeof a.alt_baro === "number") o.alt_ft = a.alt_baro;
   else if (typeof a.alt_geom === "number") o.alt_ft = a.alt_geom;

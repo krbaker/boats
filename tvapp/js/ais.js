@@ -397,7 +397,8 @@ var AIS = (function () {
   // ---- The vessel list ----
   var vessels = {};   // mmsi -> vessel, in the shape the web page's /api/vessels gives
   var met = {};       // key -> station
-  var distress = {};  // mmsi -> time of its last MAYDAY / beacon ACTIVE safety message
+  var distress = {};  // mmsi -> {t, text, mayday}: its last MAYDAY / beacon ACTIVE safety message
+  var urgency = {};   // mmsi -> {t, text}: its last PAN PAN safety message
   var cache = loadCache(), cacheDirty = false;
 
   function loadCache() {
@@ -454,7 +455,18 @@ var AIS = (function () {
     }
     if (r.type === 14) {
       var p = Math.floor(r.mmsi / 1000000), beacon = p === 970 || p === 972 || p === 974;
-      if (r.text.indexOf("MAYDAY") >= 0 || (beacon && r.text.indexOf("ACTIVE") >= 0)) distress[r.mmsi] = now;
+      var mayday = r.text.indexOf("MAYDAY") >= 0;
+      if (!mayday && /PAN[ -]?PAN/.test(r.text)) {
+        urgency[r.mmsi] = { t: now, text: r.text };
+        var uv = vessels[r.mmsi] || (vessels[r.mmsi] = newVessel(r.mmsi));
+        uv.last = Math.max(uv.last || 0, now);
+      }
+      if (mayday || (beacon && r.text.indexOf("ACTIVE") >= 0)) {
+        distress[r.mmsi] = { t: now, text: r.text, mayday: mayday };
+        // A sender not heard otherwise still goes in the list (without a position) so its MAYDAY is seen.
+        var sv = vessels[r.mmsi] || (vessels[r.mmsi] = newVessel(r.mmsi));
+        sv.last = Math.max(sv.last || 0, now);
+      }
       return;
     }
     var v = vessels[r.mmsi] || (vessels[r.mmsi] = newVessel(r.mmsi));
@@ -504,7 +516,14 @@ var AIS = (function () {
       o.age_s = Math.floor((now - v.last) / 1000);
       var p = Math.floor(v.mmsi / 1000000);
       if (p === 970 || p === 972 || p === 974)
-        o.beacon_active = v.nav_status === 14 || (distress[v.mmsi] !== undefined && now - distress[v.mmsi] < 600000);
+        o.beacon_active = v.nav_status === 14 || (distress[v.mmsi] !== undefined && now - distress[v.mmsi].t < 600000);
+      // In distress: a MAYDAY in the last hour (the web page's banner keeps one that long), or an active SART.
+      var dm = distress[v.mmsi];
+      if (dm && dm.mayday && now - dm.t < 3600000) o.distress = dm.text;
+      if (v.nav_status === 14) o.sart_active = true;
+      // Urgent, not distress: a PAN PAN in the last hour.
+      var um = urgency[v.mmsi];
+      if (um && now - um.t < 3600000) o.panpan = um.text;
       return o;
     });
   }
