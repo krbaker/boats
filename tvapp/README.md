@@ -9,6 +9,7 @@ the display's web page:
   display, a yellow arrow at the edge shows where the wind comes from (mph, and the gust when it's 10 or more above),
   and a blue one the waves (height and period). ADS-B aircraft from adsb.fi's open data (Settings → Show aircraft, on by
   default) are drawn as the web page draws dump1090's: an icon by emitter category along its track, red in an emergency.
+  Between reports each is moved on along its track at its ground speed (up to 20 s), redrawn twice a second.
 - **Right:** the vessels heard in the last 10 minutes, nearest the centre first, a line each: the country's flag (from
   flagcdn.com), a pictogram of the type on the map's colour for it, the name, speed and distance. Aids to navigation are
   on the chart only. Aircraft inside the map's view are mixed in by distance: callsign, altitude, speed and distance.

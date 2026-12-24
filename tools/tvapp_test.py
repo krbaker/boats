@@ -356,6 +356,16 @@ def main():
         if not any(x.startswith("BAD7700|3,500 ft|180 kn|") and "224, 36, 43" in x for x in ac["list"]): bad.append(("emergency", ac["list"]))
         if ac["tile"] != "src ok": bad.append(("tile", ac["tile"]))
         if not ADSB_URLS or "/lat/" not in ADSB_URLS[0] or "/dist/" not in ADSB_URLS[0]: bad.append(("url", ADSB_URLS[:1]))
+        dr = page.evaluate("""() => {  // dead reckoning: 10 s at 360 kn due east is 1 nm east, no further than 20 s
+          const a = adsbFrom({hex: 'dd0001', lat: 47.0, lon: -122.0, seen_pos: 0, gs: 360, track: 90, alt_baro: 5000, category: 'A3'}, 0);
+          adsbPredict(a, 10000); const one = [a.lat, a.lon];
+          adsbPredict(a, 600000); const capped = [a.lat, a.lon];
+          a.ground = true; adsbPredict(a, 10000);
+          return [one, capped, [a.lat, a.lon]]; }""")
+        import math as _m
+        east = lambda lon: (lon + 122.0) * 60 * _m.cos(_m.radians(47.0))
+        if not (abs(dr[0][0] - 47.0) < 1e-9 and abs(east(dr[0][1]) - 1.0) < 1e-6 and abs(east(dr[1][1]) - 2.0) < 1e-6 and dr[2] == [47.0, -122.0]):
+            bad.append(("predict", dr))
         print("aircraft:", "ok" if not bad else ("FAIL", bad), ADSB_URLS[:1], ac["count"])
         print("names:", "ok" if not names["cut"] and names["px"] < 20 else "FAIL", names)
         page.screenshot(path=str(OUT / "tv_main.png"))

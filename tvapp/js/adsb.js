@@ -6,6 +6,9 @@
 
 var ADSB = { list: [], state: "off", error: "", lastOk: 0, timer: null, gen: 0, busy: false };
 var ADSB_EVERY_MS = 5000, ADSB_STALE_S = 20, ADSB_EXPIRY_S = 60, ADSB_MAX_NM = 250;
+// Between reports an aircraft is moved on along its track at its ground speed (dead reckoning), for
+// at most this long past its position, and the map redrawn this often while any are shown.
+var ADSB_PREDICT_MAX_S = 20, ADSB_REDRAW_MS = 500;
 
 // adsb_kind_t: what the emitter category says it is, for its icon.
 var ADSB_KIND = { UNKNOWN: 0, LIGHT: 1, SMALL: 2, LARGE: 3, HIGH_VORTEX: 4, HEAVY: 5, FAST: 6, ROTOR: 7, GLIDER: 8,
@@ -33,7 +36,7 @@ function adsbFrom(a, nowMs) {
   var age = typeof a.seen_pos === "number" ? a.seen_pos : a.seen || 0, kind = adsbKind(a.category);
   if (age > ADSB_EXPIRY_S || kind === ADSB_KIND.SURFACE) return null;
   var o = { hex: String(a.hex || "").replace(/^~/, ""), flight: String(a.flight || "").trim(), reg: a.r || "", type: a.t || "",
-            kind: kind, lat: a.lat, lon: a.lon, pos_ms: nowMs - age * 1000, emergency: adsbEmergency(a), squawk: a.squawk };
+            kind: kind, lat: a.lat, lon: a.lon, rlat: a.lat, rlon: a.lon, pos_ms: nowMs - age * 1000, emergency: adsbEmergency(a), squawk: a.squawk };
   if (a.alt_baro === "ground") o.ground = true;
   else if (typeof a.alt_baro === "number") o.alt_ft = a.alt_baro;
   else if (typeof a.alt_geom === "number") o.alt_ft = a.alt_geom;
@@ -43,14 +46,33 @@ function adsbFrom(a, nowMs) {
   return o;
 }
 
-// The aircraft now, with their ages: those over a minute old go.
+// Where it should be now: the reported position moved on along its track (not on the ground, not
+// under 1 kn, and no further than ADSB_PREDICT_MAX_S past the report: a turn isn't foreseen).
+function adsbPredict(a, nowMs) {
+  a.lat = a.rlat; a.lon = a.rlon;
+  if (a.ground || a.track === undefined || !(a.gs_kn >= 1)) return;
+  var dt = Math.min(Math.max(0, (nowMs - a.pos_ms) / 1000), ADSB_PREDICT_MAX_S), nm = a.gs_kn * dt / 3600, t = a.track * Math.PI / 180;
+  a.lat = a.rlat + nm * Math.cos(t) / 60;
+  a.lon = a.rlon + nm * Math.sin(t) / (60 * Math.cos(a.rlat * Math.PI / 180));
+}
+
+// The aircraft now, with their ages and estimated positions: those over a minute old go.
 function adsbList(nowMs) {
   return ADSB.list.filter(function (a) { return nowMs - a.pos_ms < ADSB_EXPIRY_S * 1000; }).map(function (a) {
     a.age_s = (nowMs - a.pos_ms) / 1000;
     a.stale = a.age_s > ADSB_STALE_S;
+    adsbPredict(a, nowMs);
     return a;
   });
 }
+
+// Moves the aircraft on the map between the list's refreshes.
+setInterval(function () {
+  if (!CFG.adsb || !ADSB.list.length || typeof MAP === "undefined" || !MAP.ctx) return;
+  if (document.getElementById("settings") && !document.getElementById("settings").hidden) return;
+  MAP.aircraft = adsbList(Date.now());
+  mapRedraw();
+}, ADSB_REDRAW_MS);
 
 // The view's middle and the distance to its corners, in nm.
 function adsbArea() {
