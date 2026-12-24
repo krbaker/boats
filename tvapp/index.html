@@ -22,9 +22,10 @@
       <div id="tide_info"></div>
     </section>
 
-    <section id="buoy_sec" hidden>
-      <h2 id="buoy_title">Buoy</h2>
-      <div id="buoy_info"></div>
+    <section id="wx_sec" hidden>
+      <h2 id="wx_title">Weather</h2>
+      <div class="wx_top"><canvas id="wx_icon" width="72" height="72"></canvas><span id="wx_alert" hidden>!</span><span id="wx_temp"></span></div>
+      <div id="wx_info"></div>
     </section>
 
     <section id="fc_sec" class="grow" hidden>
@@ -32,8 +33,8 @@
       <div id="fc_info"></div>
     </section>
 
-    <section id="left_empty" class="hint" hidden>Add a NOAA tide station, an NDBC buoy and a marine forecast zone in
-      Settings (press OK) to show tides and weather here.</section>
+    <section id="left_empty" class="hint" hidden>Set the centre position, and add a NOAA tide station, an NDBC buoy and a marine
+      forecast zone in Settings (press OK) to show tides and weather here.</section>
   </aside>
 
   <!-- ===================== Middle: the map ===================== -->
@@ -85,8 +86,11 @@
           <div><label for="s_wx_zone">NOAA marine forecast zone</label><input id="s_wx_zone" type="text" placeholder="PZZ135" maxlength="6"></div>
           <div><label for="s_wx_buoy">NDBC buoy</label><input id="s_wx_buoy" type="text" placeholder="46088" maxlength="7"></div>
         </div>
-        <div class="hint">Station IDs are on tidesandcurrents.noaa.gov, zones on weather.gov/marine, buoys on ndbc.noaa.gov.
-          Leave any empty to go without.</div>
+        <label for="s_wx_obs">NWS weather station</label>
+        <input id="s_wx_obs" type="text" placeholder="blank: the nearest to the centre" maxlength="7" autocapitalize="characters" spellcheck="false">
+        <div class="hint">Station IDs are on tidesandcurrents.noaa.gov, zones on weather.gov/marine, buoys on ndbc.noaa.gov, and weather
+          stations (such as KBFI) on weather.gov under a place's current conditions.
+          Leave the tide station, zone or buoy empty to go without.</div>
       </div>
 
       <div>
@@ -122,6 +126,7 @@
 </div>
 
 <script src="js/ais.js"></script>
+<script src="js/sky.js"></script>
 <script src="js/map.js"></script>
 <script src="js/panel.js"></script>
 <script src="js/main.js"></script>

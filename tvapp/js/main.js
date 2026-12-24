@@ -5,7 +5,7 @@ var SETTINGS_KEY = "ais_tv_settings_v1";
 var SEAMARK_URL = "https://tiles.openseamap.org/seamark/{z}/{x}/{y}.png";
 var DEFAULTS = {
   ws_url: "", aishub_key: "", center_lat: 0, center_lon: 0, zoom: 13,
-  tide_station: "", wx_zone: "", wx_buoy: "",
+  tide_station: "", wx_zone: "", wx_buoy: "", wx_obs: "",
   tile_url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png", seamarks: true,
   // As the display's defaults (firmware/main/config/settings.c).
   filter: { label_name: true, label_speed: true, min_len_ft: 0, min_speed_kn: 0, mode: "label", order: "size", include_unknown: true },
@@ -168,10 +168,10 @@ function refresh() {
 }
 
 // ---- The left panel's placeholder when nothing is set ----
-function showLeftEmpty() { $("left_empty").hidden = !!(CFG.tide_station || CFG.wx_buoy || CFG.wx_zone); }
+function showLeftEmpty() { $("left_empty").hidden = !!(CFG.tide_station || CFG.wx_buoy || CFG.wx_zone || CFG.wx_obs || CFG.center_lat || CFG.center_lon); }
 
 // ---- Settings ----
-var FIELDS = ["ws_url", "aishub_key", "center_lat", "center_lon", "tide_station", "wx_zone", "wx_buoy", "tile_url"];
+var FIELDS = ["ws_url", "aishub_key", "center_lat", "center_lon", "tide_station", "wx_zone", "wx_buoy", "wx_obs", "tile_url"];
 var FILTER_FIELDS = ["label_name", "label_speed", "min_len_ft", "min_speed_kn", "mode", "order", "include_unknown"];
 var settingsFocus = 0;
 
@@ -210,6 +210,8 @@ function saveFromForm() {
   if ($("s_center_lon").value.trim() && !(lon >= -180 && lon <= 180)) return msg("The longitude should be between -180 and 180.", true);
   var url = $("s_ws_url").value.trim(), key = $("s_aishub_key").value.trim();
   if (url && !/^wss?:\/\//i.test(url)) return msg("The AIS server's address starts ws:// or wss://.", true);
+  var obs = $("s_wx_obs").value.trim().toUpperCase();
+  if (obs && !/^[A-Z0-9]{3,7}$/.test(obs)) return msg("A weather station's ID is letters and digits, such as KBFI. Leave it blank for the nearest.", true);
   var old = JSON.stringify(CFG);
   CFG.ws_url = url;
   CFG.aishub_key = key;
@@ -218,6 +220,7 @@ function saveFromForm() {
   CFG.tide_station = $("s_tide_station").value.trim();
   CFG.wx_zone = $("s_wx_zone").value.trim().toUpperCase();
   CFG.wx_buoy = $("s_wx_buoy").value.trim().toUpperCase();
+  CFG.wx_obs = obs;
   CFG.tile_url = $("s_tile_url").value.trim() || DEFAULTS.tile_url;
   CFG.seamarks = $("s_seamarks").checked;
   FILTER_FIELDS.forEach(function (k) {
@@ -229,7 +232,8 @@ function saveFromForm() {
   if (before.ws_url !== CFG.ws_url) feedConnect();
   if (before.center_lat !== CFG.center_lat || before.center_lon !== CFG.center_lon) mapCentre();
   if (before.aishub_key !== CFG.aishub_key || before.center_lat !== CFG.center_lat || before.center_lon !== CFG.center_lon) hubRestart();
-  if (before.tide_station !== CFG.tide_station || before.wx_zone !== CFG.wx_zone || before.wx_buoy !== CFG.wx_buoy) panelReset();
+  if (before.tide_station !== CFG.tide_station || before.wx_zone !== CFG.wx_zone || before.wx_buoy !== CFG.wx_buoy || before.wx_obs !== CFG.wx_obs ||
+      before.center_lat !== CFG.center_lat || before.center_lon !== CFG.center_lon) panelReset(); // the weather station follows the centre
   if (before.tile_url !== CFG.tile_url || before.seamarks !== CFG.seamarks) { MAP.tiles = {}; MAP.tileOrder = []; }
   $("attrib_sea").hidden = !CFG.seamarks;
   showLeftEmpty();

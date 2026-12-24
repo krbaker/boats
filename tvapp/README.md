@@ -5,11 +5,22 @@ the display's web page:
 
 - **Middle:** the map, drawn the way the display's own map draws it (vessels sized and coloured by type, course
   vectors, aids to navigation, AIS-SART/MOB/EPIRB beacons, SAR aircraft, AIS weather stations, labels and
-  filters). It's drawn over OpenStreetMap tiles with OpenSeaMap seamarks, not a map-builder chart set.
+  filters). It's drawn over OpenStreetMap tiles with OpenSeaMap seamarks, not a map-builder chart set. As on the
+  display, a yellow arrow at the edge shows where the wind comes from (mph, and the gust when it's 10 or more above),
+  and a blue one the waves (height and period).
 - **Right:** the vessels heard in the last 10 minutes, nearest the centre first, and the AIS sources' status.
-- **Left:** the clock, a NOAA tide station's graph (the last 6 hours and the next 24) with the next high and low, an
-  NDBC buoy (waves, wind, pressure, temperatures), and the NWS marine forecast for a zone with its watches, warnings
-  and advisories.
+- **Left:**
+  - The clock.
+  - A NOAA tide station's graph, the last 6 hours and the next 24. Each high and low has its time above and its
+    height in yellow below; the current height is at the top of the yellow "now" bar.
+  - The current weather: the display's sun, moon and cloud icon (with a red "!" for a watch, warning or advisory),
+    air temperature, water temperature (from the buoy), humidity, the barometer with an arrow tilted by its 3-hour
+    change, and today's sunrise and sunset. It comes from the NWS station set in Settings, or if that's blank, the one
+    nearest the centre position (usually an airport), found as the display finds it.
+  - The NWS marine forecast for a zone, with its watches, warnings and advisories.
+
+  The wind arrow uses the NWS station's wind, or else the buoy's. Waves need the NDBC buoy; one that reports no wave
+  direction gets its waves as figures in the weather box instead of an arrow.
 
 It has no SDR, network setup, retransmitting or TCP server. Its only inputs are AIS sources: a WebSocket, AISHub, or
 both at once.
@@ -94,8 +105,9 @@ empty there, because a normal web page isn't allowed to fetch from NOAA's and NW
 | `config.xml` | The Tizen app's manifest: ID, privileges (internet, TV keys) and network access |
 | `index.html`, `css/app.css` | The page, laid out for 1920 × 1080 |
 | `js/ais.js` | The AIS decoder and vessel list, a port of `firmware/components/ais/ais.c` and `main/ais/vessel_db.c` |
-| `js/map.js` | The map, a port of the web page's map (`firmware/main/web/index.html`) on web-Mercator tiles |
-| `js/panel.js` | Tides, buoy and marine forecast, parsed as `firmware/main/tide/` and `components/weather_parse/` do |
+| `js/map.js` | The map, a port of the web page's map (`firmware/main/web/index.html`) on web-Mercator tiles, with `ui_map.c`'s wind and wave arrows |
+| `js/panel.js` | Tides, current weather, buoy and marine forecast, parsed as `firmware/main/tide/` and `components/weather_parse/` do |
+| `js/sky.js` | Sunrise, sunset, the moon's phase and the weather icon, ports of `astro.c`, `wx.c` and `main/ui/wx_icon_render.c` |
 | `js/main.js` | Settings, the WebSocket and AISHub, the vessel list and the remote |
 
 The code avoids language features newer than the 2018 TVs' browser (Chromium 56): no optional chaining, `??`,

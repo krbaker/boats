@@ -142,15 +142,48 @@ def aishub_json():
         rec(970123456, now - 30, 47.80, -122.20, 0, 0, 511, "SART FROM HUB", 0),         # a name the WebSocket lacks
     ]])
 
+def buoy_txt():
+    """The NDBC fixture, its rows re-dated to the last hour or so (newest first, 10 minutes apart)."""
+    out, i = [], 0
+    now = datetime.datetime.now(datetime.timezone.utc)
+    for line in (FIX / "ndbc_46088.txt").read_text().splitlines():
+        if line.startswith("#") or not line.strip():
+            out.append(line); continue
+        t = now - datetime.timedelta(minutes=10 * i + 5); i += 1
+        out.append(t.strftime("%Y %m %d %H %M") + line[16:])
+    return "\n".join(out)
+
+def obs_json():
+    """Four hourly observations: NW 25 km/h gusting 50, scattered cloud, the barometer down 0.07 inHg in 3 h."""
+    now = datetime.datetime.now(datetime.timezone.utc).replace(second=0, microsecond=0)
+    feats = []
+    for h in range(4):
+        q = lambda v: {"value": v}
+        feats.append({"properties": {
+            "timestamp": (now - datetime.timedelta(hours=h, minutes=7)).isoformat(),
+            "textDescription": "Partly Cloudy", "temperature": q(8.0 - h * 0.5), "relativeHumidity": q(81.2),
+            "windDirection": q(300), "windSpeed": q(25.0), "windGust": q(50.0 if h == 0 else None),
+            "barometricPressure": q((29.90 + 0.07 * h / 3) / 0.00029530), "seaLevelPressure": q(None),
+            "cloudLayers": [{"amount": "FEW"}, {"amount": "SCT"}], "presentWeather": []}})
+    return json.dumps({"features": feats})
+
 def route(r):
     u = r.request.url
+    if "api.weather.gov/points/" in u:
+        return r.fulfill(body=json.dumps({"properties": {"observationStations": "https://api.weather.gov/gridpoints/SEW/124,67/stations"}}))
+    if u.endswith("/stations/KSEA"):
+        return r.fulfill(body=json.dumps({"properties": {"stationIdentifier": "KSEA", "name": "Seattle-Tacoma International Airport"}}))
+    if u.endswith("/stations/KXXX"): return r.fulfill(status=404, body="{}")
+    if "/stations?limit=1" in u:
+        return r.fulfill(body=(FIX / "nws_stations.json").read_text())
+    if "/observations?limit=" in u: return r.fulfill(body=obs_json())
     if "data.aishub.net" in u:
         HUB_URLS.append(u); return r.fulfill(body=aishub_json(), content_type="application/json")
     if "tile.openstreetmap" in u: return r.fulfill(body=tile_png(), content_type="image/png")
     if "openseamap" in u: return r.fulfill(body=empty_png(), content_type="image/png")
     if "mdapi" in u: return r.fulfill(body=json.dumps({"stations": [{"name": "Seattle"}]}), content_type="application/json")
     if "datagetter" in u: return r.fulfill(body=tide_json("hilo" if "interval=hilo" in u else "30"), content_type="application/json")
-    if "ndbc" in u: return r.fulfill(body=(FIX / "ndbc_46088.txt").read_text())
+    if "ndbc" in u: return r.fulfill(body=buoy_txt())
     if "tgftp" in u:
         return r.fulfill(body=(FIX / "nws_marine_PZZ135.txt").read_text()) if "/coastal/" in u else r.fulfill(status=404, body="")
     if "alerts" in u: return r.fulfill(body=(FIX / "nws_alerts_marine.json").read_text(), content_type="application/geo+json")
@@ -164,7 +197,7 @@ def main():
     errors = []
     with sync_playwright() as p:
         br = p.chromium.launch()
-        page = br.new_page(viewport={"width": 1920, "height": 1080})
+        page = br.new_page(viewport={"width": 1920, "height": 1080}, timezone_id="America/Los_Angeles")
         page.on("console", lambda m: m.type in ("error", "warning") and errors.append(m.text))
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.route("**/*", route)
@@ -210,7 +243,9 @@ def main():
           feed: document.getElementById('feed_ws').textContent + ' | ' + document.getElementById('feed_hub').textContent,
           range: document.getElementById('map_range').textContent,
           tide: document.getElementById('tide_info').innerText,
-          buoy: document.getElementById('buoy_info').innerText,
+          weather: document.getElementById('wx_title').textContent + ' | ' + document.getElementById('wx_temp').textContent + ' | ' +
+                   document.getElementById('wx_info').innerText.split(String.fromCharCode(10)).join(' / ') + ' | alert ! shown: ' + !document.getElementById('wx_alert').hidden,
+          markers: JSON.stringify(wxMarkers()),
           fc: document.getElementById('fc_info').innerText.slice(0, 300),
         })""")
         for k, v in state.items(): print(k, ":", v)
@@ -235,6 +270,21 @@ def main():
         }""")
         print("two sources:", "ok" if not hub else hub)
         print("AISHub requests:", HUB_URLS)
+
+        # ---- the weather station: nearest by default, or the one set ----
+        wx = lambda: page.evaluate("document.getElementById('wx_title').textContent + ' | ' + document.getElementById('wx_info').innerText.split(String.fromCharCode(10)).pop()")
+        before = wx()
+        page.evaluate("CFG.wx_obs = 'KSEA'; panelReset();")
+        page.wait_for_timeout(1500)
+        chosen = wx()
+        page.evaluate("CFG.wx_obs = 'KXXX'; panelReset();")
+        page.wait_for_timeout(1500)
+        unknown = wx()
+        page.evaluate("CFG.wx_obs = ''; panelReset();")
+        page.wait_for_timeout(1500)
+        fails = [w for w, ok in ((before, "KBFI, nearest" in before), (chosen, "Weather · Seattle" in chosen and "KSEA ·" in chosen and "nearest" not in chosen),
+                                 (unknown, "no such NWS station: KXXX" in unknown)) if not ok]
+        print("weather station:", "ok" if not fails else fails)
         page.screenshot(path=str(OUT / "tv_main.png"))
 
         page.keyboard.press("Enter")       # settings

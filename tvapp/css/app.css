@@ -24,9 +24,21 @@ section.grow:after { content:""; position:absolute; left:0; right:0; bottom:0; h
 #left { width:420px; flex:none; display:flex; flex-direction:column; padding:20px 16px 20px 20px; }
 #clock { font-size:64px; font-weight:700; line-height:1.05; }
 #date { color:var(--muted); font-size:22px; }
-#tide_graph { display:block; width:100%; height:210px; }
+#tide_graph { display:block; width:100%; height:240px; }
+#tide_graph[hidden] { display:none; }
 #fc_info p { margin:8px 0 0; font-size:19px; }
 #fc_info p b { color:var(--fg); }
+.wx_top { display:flex; align-items:center; gap:10px; margin:-4px 0 2px; }
+#wx_icon { width:72px; height:72px; flex:none; }
+#wx_icon[hidden], #wx_alert[hidden] { display:none; }
+#wx_alert { color:var(--bad); font-size:40px; font-weight:800; margin-left:-8px; }
+#wx_temp { font-size:44px; font-weight:700; margin-left:auto; }
+.kv svg.trend { width:22px; height:22px; vertical-align:-4px; stroke:var(--fg); }
+.kv small { font-size:16px; color:var(--muted); margin-left:2px; }
+.kv svg.trend.steady { stroke:var(--muted); }
+.kv svg.trend.fast { stroke:var(--warn); }
+.sunline { display:flex; align-items:center; gap:14px; margin:6px 0 2px; font-weight:600; }
+.sunline svg.sun { width:24px; height:24px; fill:#FFC83D; stroke:#FFC83D; }
 .alert { border-radius:8px; padding:6px 10px; margin:4px 0 8px; font-size:19px; }
 .alert.bad { background:#5a1820; border:2px solid var(--bad); }
 .alert.warn { background:#4a3a14; border:2px solid var(--warn); }

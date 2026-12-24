@@ -441,6 +441,83 @@ function mapDraw() {
       lines.forEach(function (l, i) { g.fillText(l, p.x, box.y1 + 3 + i * LABEL_LINE); });
       g.globalAlpha = 1;
     });
+  drawWindAndWaves(g); // on top, as on the display
+}
+
+// ---- Wind and waves at the edge (as ui_map.c's draw_wind_and_waves) ----
+// Translucent arrows pointing in from the edge at the bearing the wind and waves come from: yellow for
+// the wind (mph, with the gust when it's 10 or more above), blue for the waves (height and period).
+var WIND_EDGE_IN = 34, WIND_HEAD_LEN = 54, WIND_TIP_LEN = 92, WIND_SHAFT_W = 48, WIND_HEAD_W = 78, WX_OVERLAP_DEG = 16,
+    GUST_SHOW_MPH = 10, WIND_COLOR = "#F5D33F", WAVE_COLOR = "#3FA7F5", ARROW_TEXT = "#111111";
+
+function atBearing(b, r) { var a = b * Math.PI / 180; return [MAP.w / 2 + r * Math.sin(a), MAP.h / 2 - r * Math.cos(a)]; }
+// Where the bearing meets the map's edge, inset.
+function arrowTailR(b) {
+  var a = b * Math.PI / 180, dx = Math.sin(a), dy = -Math.cos(a), r = Infinity;
+  if (Math.abs(dx) > 1e-4) r = Math.min(r, (MAP.w / 2 - WIND_EDGE_IN) / Math.abs(dx));
+  if (Math.abs(dy) > 1e-4) r = Math.min(r, (MAP.h / 2 - WIND_EDGE_IN) / Math.abs(dy));
+  return r;
+}
+// side > 0: to the right, looking in from the edge along the bearing.
+function sideways(p, b, side) { var a = b * Math.PI / 180; return [p[0] + side * Math.cos(a), p[1] + side * Math.sin(a)]; }
+
+function drawArrow(g, b, color, opa) {
+  var r = arrowTailR(b), tail = atBearing(b, r), head = atBearing(b, r - WIND_HEAD_LEN), tip = atBearing(b, r - WIND_TIP_LEN);
+  var pts = [sideways(tail, b, -WIND_SHAFT_W / 2), sideways(head, b, -WIND_SHAFT_W / 2), sideways(head, b, -WIND_HEAD_W / 2), tip,
+             sideways(head, b, WIND_HEAD_W / 2), sideways(head, b, WIND_SHAFT_W / 2), sideways(tail, b, WIND_SHAFT_W / 2)];
+  g.globalAlpha = opa; g.fillStyle = color;
+  polyPath(g, pts); g.fill();
+  g.lineJoin = g.lineCap = "round";
+  [["#000", 6, 0.6], [color, 2, 0.9]].forEach(function (s) { // a dark rim, then the colour: clear on water and land
+    g.globalAlpha = s[2]; g.strokeStyle = s[0]; g.lineWidth = s[1];
+    polyPath(g, pts); g.stroke();
+  });
+  g.globalAlpha = 1;
+}
+function arrowLabelAt(b) { return atBearing(b, arrowTailR(b) - WIND_HEAD_LEN / 2 + 2); }
+
+// Lines [{text, px}] centred one under the other on c: dark, with a light shadow.
+function labelLines(g, lines, c) {
+  var total = 0;
+  lines.forEach(function (l) { total += l.px + 2; });
+  var y = c[1] - total / 2;
+  g.textAlign = "center"; g.textBaseline = "middle";
+  lines.forEach(function (l) {
+    var h = l.px + 2;
+    g.font = "bold " + l.px + "px system-ui, sans-serif";
+    g.globalAlpha = 0.5; g.fillStyle = "#fff"; g.fillText(l.text, c[0] + 1, y + h / 2 + 1);
+    g.globalAlpha = 1; g.fillStyle = ARROW_TEXT; g.fillText(l.text, c[0], y + h / 2);
+    y += h;
+  });
+}
+function windLines(w) {
+  var gust = w.mph >= 1 && w.gust - w.mph >= GUST_SHOW_MPH;
+  var l = [{ text: String(w.mph < 1 ? 0 : Math.round(w.mph)), px: gust ? 22 : 26 }];
+  if (gust) l.push({ text: "G" + Math.round(w.gust), px: 16 });
+  return l;
+}
+function waveLines(v) {
+  var l = [{ text: v.ft.toFixed(1) + " ft", px: 18 }];
+  if (v.s > 0) l.push({ text: Math.round(v.s) + " s", px: 16 });
+  return l;
+}
+function drawWindAndWaves(g) {
+  var m = typeof wxMarkers === "function" ? wxMarkers() : {}, wind = m.wind, wave = m.wave;
+  if (!wind && !wave) return;
+  if (wave) drawArrow(g, wave.dir, WAVE_COLOR, 0.4);
+  if (wind && wind.mph < 1) { // calm: a small circle where the arrow would be
+    var c = arrowLabelAt(wind.dir);
+    g.globalAlpha = 0.4; g.fillStyle = "#000"; g.beginPath(); g.arc(c[0], c[1], 23, 0, 2 * Math.PI); g.fill();
+    g.globalAlpha = 0.5; g.fillStyle = WIND_COLOR; g.beginPath(); g.arc(c[0], c[1], 20, 0, 2 * Math.PI); g.fill();
+    g.globalAlpha = 1;
+  } else if (wind) drawArrow(g, wind.dir, WIND_COLOR, 0.5);
+  var diff = wind && wave ? ((wind.dir - wave.dir + 540) % 360) - 180 : 999;
+  if (Math.abs(diff) < WX_OVERLAP_DEG) { // the arrows overlap: one label between them, wind then waves
+    labelLines(g, windLines(wind).concat(waveLines(wave)), arrowLabelAt(wave.dir + diff / 2));
+    return;
+  }
+  if (wave) labelLines(g, waveLines(wave), arrowLabelAt(wave.dir));
+  if (wind) labelLines(g, windLines(wind), arrowLabelAt(wind.dir));
 }
 
 function mapResize() {
