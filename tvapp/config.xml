@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Tizen web app for Samsung TVs (the Frame and other Tizen 4.0+ / 2018+ models). -->
+<widget xmlns="http://www.w3.org/ns/widgets" xmlns:tizen="http://tizen.org/ns/widgets"
+        id="http://localhost/aisdisplay" version="1.0.0" viewmodes="maximized">
+  <tizen:application id="AisDisplay.AISDisplay" package="AisDisplay" required_version="4.0"/>
+  <tizen:profile name="tv-samsung"/>
+  <name>AIS Display</name>
+  <description>Vessels from an AIS server on a map, with tides and marine weather.</description>
+  <content src="index.html"/>
+  <icon src="icon.png"/>
+  <feature name="http://tizen.org/feature/screen.size.all"/>
+
+  <!-- The AIS server, map tiles, NOAA and NWS. -->
+  <access origin="*" subdomains="true"/>
+  <tizen:privilege name="http://tizen.org/privilege/internet"/>
+  <!-- Channel and media keys for zoom and re-centring. -->
+  <tizen:privilege name="http://tizen.org/privilege/tv.inputdevice"/>
+  <!-- Keeping the screen saver off (webapis.appcommon). -->
+  <tizen:privilege name="http://developer.samsung.com/privilege/productinfo"/>
+
+  <tizen:setting screen-orientation="landscape" context-menu="disable" background-support="disable"
+                 encryption="disable" install-location="auto" hwkey-event="enable"/>
+</widget>

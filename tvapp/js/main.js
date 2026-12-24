@@ -1,0 +1,274 @@
+// Settings, the WebSocket feed, the vessel list and the remote control.
+"use strict";
+
+var SETTINGS_KEY = "ais_tv_settings_v1";
+var SEAMARK_URL = "https://tiles.openseamap.org/seamark/{z}/{x}/{y}.png";
+var DEFAULTS = {
+  ws_url: "", center_lat: 0, center_lon: 0, zoom: 13,
+  tide_station: "", wx_zone: "", wx_buoy: "",
+  tile_url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png", seamarks: true,
+  // As the display's defaults (firmware/main/config/settings.c).
+  filter: { label_name: true, label_speed: true, min_len_ft: 0, min_speed_kn: 0, mode: "label", order: "size", include_unknown: true },
+};
+var CFG = loadSettings();
+
+function loadSettings() {
+  var c = JSON.parse(JSON.stringify(DEFAULTS));
+  try {
+    var s = JSON.parse(localStorage.getItem(SETTINGS_KEY));
+    if (s) {
+      Object.keys(s).forEach(function (k) { if (k !== "filter") c[k] = s[k]; });
+      if (s.filter) Object.keys(s.filter).forEach(function (k) { c.filter[k] = s.filter[k]; });
+    }
+  } catch (e) { /* the defaults */ }
+  return c;
+}
+function saveSettings() { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(CFG)); } catch (e) { /* ignore */ } }
+function $(id) { return document.getElementById(id); }
+
+// ---- The AIS server ----
+var FEED = { ws: null, state: "off", error: "", retryMs: 5000, timer: null, recent: [], partial: "" };
+
+function feedConnect() {
+  clearTimeout(FEED.timer);
+  if (FEED.ws) { FEED.ws.onclose = FEED.ws.onerror = FEED.ws.onmessage = null; try { FEED.ws.close(); } catch (e) { /* gone */ } }
+  FEED.ws = null;
+  if (!CFG.ws_url) { FEED.state = "off"; showFeed(); return; }
+  var ws;
+  try { ws = new WebSocket(CFG.ws_url); } catch (e) {
+    FEED.state = "error"; FEED.error = "not a WebSocket address"; showFeed(); return;
+  }
+  ws.binaryType = "arraybuffer";
+  FEED.ws = ws;
+  FEED.state = "connecting";
+  showFeed();
+  ws.onopen = function () { FEED.state = "connected"; FEED.error = ""; FEED.partial = ""; FEED.retryMs = 5000; showFeed(); };
+  ws.onmessage = function (e) {
+    var text = typeof e.data === "string" ? e.data : new TextDecoder().decode(new Uint8Array(e.data));
+    var now = Date.now(), lines = (FEED.partial + text).split(/\r?\n/), last = lines.pop();
+    // A bridge from a TCP feed may split a sentence between messages: keep an unfinished one for the next.
+    // (A server that sends one sentence a message, with no newline, has its last line finished.)
+    if (/![A-Z]{2}VD[MO],[^*]*\*[0-9A-Fa-f]{2}/.test(last)) { lines.push(last); last = ""; }
+    FEED.partial = last.length < 1000 ? last : "";
+    lines.forEach(function (l) {
+      if (!l) return;
+      var r = AIS.parseLine(l, now);
+      if (r) { AIS.update(r, now); FEED.recent.push(now); }
+    });
+  };
+  ws.onerror = function () { FEED.error = "can't connect"; };
+  ws.onclose = function () {
+    FEED.ws = null;
+    FEED.state = "error";
+    if (!FEED.error) FEED.error = "disconnected";
+    showFeed();
+    FEED.timer = setTimeout(feedConnect, FEED.retryMs);
+    FEED.retryMs = Math.min(FEED.retryMs * 2, 60000);
+  };
+}
+
+function showFeed() {
+  var el = $("feed"), now = Date.now();
+  FEED.recent = FEED.recent.filter(function (t) { return now - t < 60000; });
+  var text;
+  if (FEED.state === "off") text = "No AIS server: press OK to set one";
+  else if (FEED.state === "connecting") text = "Connecting to " + CFG.ws_url + "…";
+  else if (FEED.state === "connected") {
+    var last = AIS.stats.last_ms ? Math.round((now - AIS.stats.last_ms) / 1000) : -1;
+    text = "Connected · " + FEED.recent.length + " messages a minute" + (last > 60 ? " · last " + ago(last) : "");
+  } else text = CFG.ws_url + ": " + FEED.error + ", retrying";
+  el.className = FEED.state === "connected" ? "ok" : FEED.state === "error" ? "bad" : "";
+  $("feed_text").textContent = text;
+}
+
+// ---- The vessel list (as the web page's AIS Data tab) ----
+function nmFrom(lat, lon) {
+  if (lat === undefined) return Infinity;
+  var r = Math.PI / 180, dlat = (lat - CFG.center_lat) * r, dlon = (lon - CFG.center_lon) * r;
+  var a = Math.pow(Math.sin(dlat / 2), 2) + Math.cos(CFG.center_lat * r) * Math.cos(lat * r) * Math.pow(Math.sin(dlon / 2), 2);
+  return 2 * 3440.065 * Math.asin(Math.sqrt(a));
+}
+
+function refresh() {
+  var now = Date.now(), all = AIS.list(now);
+  MAP.vessels = all;
+  MAP.met = AIS.metList(now);
+  mapRedraw();
+  var list = all.filter(function (v) { return v.age_s < 600; });
+  list.forEach(function (v) { v.nm = nmFrom(v.lat, v.lon); });
+  list.sort(function (a, b) { return a.nm - b.nm; });
+  $("vessel_count").textContent = list.length ? "(" + list.length + ")" : "";
+  $("vessel_list").innerHTML = list.length ? list.slice(0, 40).map(function (v) {
+    var cc = v.flag ? '<span class="cc">' + esc(v.flag.toUpperCase()) + "</span>" : "";
+    return '<div class="v"><div class="l1"><b>' + esc(v.name || v.mmsi) + "</b><span>" +
+      (isFinite(v.nm) ? v.nm.toFixed(2) + " nm" : "—") + '</span></div><div class="l2"><span class="t">' + cc +
+      esc(v.type || v.class || "") + "</span><span>" + (v.sog !== undefined ? v.sog.toFixed(1) + " kn · " : "") + ago(v.age_s) + "</span></div></div>";
+  }).join("") : '<div class="hint">None heard yet.</div>';
+  showFeed();
+}
+
+// ---- The left panel's placeholder when nothing is set ----
+function showLeftEmpty() { $("left_empty").hidden = !!(CFG.tide_station || CFG.wx_buoy || CFG.wx_zone); }
+
+// ---- Settings ----
+var FIELDS = ["ws_url", "center_lat", "center_lon", "tide_station", "wx_zone", "wx_buoy", "tile_url"];
+var FILTER_FIELDS = ["label_name", "label_speed", "min_len_ft", "min_speed_kn", "mode", "order", "include_unknown"];
+var settingsFocus = 0;
+
+function focusables() {
+  return Array.prototype.slice.call(document.querySelectorAll("#settings input, #settings select, #settings button"));
+}
+function setFocus(i) {
+  var f = focusables();
+  settingsFocus = Math.max(0, Math.min(i, f.length - 1));
+  f.forEach(function (e) { (e.type === "checkbox" ? e.parentNode : e).classList.remove("focus"); });
+  var e = f[settingsFocus];
+  (e.type === "checkbox" ? e.parentNode : e).classList.add("focus");
+  e.focus();
+  e.scrollIntoView && e.scrollIntoView(false);
+}
+
+function openSettings() {
+  FIELDS.forEach(function (k) { $("s_" + k).value = CFG[k] === 0 && /center/.test(k) ? "" : CFG[k]; });
+  $("s_seamarks").checked = CFG.seamarks;
+  FILTER_FIELDS.forEach(function (k) {
+    var e = $("s_" + k);
+    if (e.type === "checkbox") e.checked = CFG.filter[k]; else e.value = CFG.filter[k];
+  });
+  $("s_msg").textContent = "";
+  $("settings").hidden = false;
+  setFocus(0);
+}
+function closeSettings() {
+  $("settings").hidden = true;
+  if (document.activeElement) document.activeElement.blur();
+}
+
+function saveFromForm() {
+  var lat = parseFloat($("s_center_lat").value), lon = parseFloat($("s_center_lon").value);
+  if ($("s_center_lat").value.trim() && !(lat >= -90 && lat <= 90)) return msg("The latitude should be between -90 and 90.", true);
+  if ($("s_center_lon").value.trim() && !(lon >= -180 && lon <= 180)) return msg("The longitude should be between -180 and 180.", true);
+  var url = $("s_ws_url").value.trim();
+  if (url && !/^wss?:\/\//i.test(url)) return msg("The AIS server's address starts ws:// or wss://.", true);
+  var old = JSON.stringify(CFG);
+  CFG.ws_url = url;
+  CFG.center_lat = isFinite(lat) ? lat : 0;
+  CFG.center_lon = isFinite(lon) ? lon : 0;
+  CFG.tide_station = $("s_tide_station").value.trim();
+  CFG.wx_zone = $("s_wx_zone").value.trim().toUpperCase();
+  CFG.wx_buoy = $("s_wx_buoy").value.trim().toUpperCase();
+  CFG.tile_url = $("s_tile_url").value.trim() || DEFAULTS.tile_url;
+  CFG.seamarks = $("s_seamarks").checked;
+  FILTER_FIELDS.forEach(function (k) {
+    var e = $("s_" + k);
+    CFG.filter[k] = e.type === "checkbox" ? e.checked : e.classList.contains("stepper") ? parseInt(e.value, 10) || 0 : e.value;
+  });
+  var before = JSON.parse(old);
+  saveSettings();
+  if (before.ws_url !== CFG.ws_url) feedConnect();
+  if (before.center_lat !== CFG.center_lat || before.center_lon !== CFG.center_lon) mapCentre();
+  if (before.tide_station !== CFG.tide_station || before.wx_zone !== CFG.wx_zone || before.wx_buoy !== CFG.wx_buoy) panelReset();
+  if (before.tile_url !== CFG.tile_url || before.seamarks !== CFG.seamarks) { MAP.tiles = {}; MAP.tileOrder = []; }
+  $("attrib_sea").hidden = !CFG.seamarks;
+  showLeftEmpty();
+  refresh();
+  closeSettings();
+}
+function msg(text, bad) { $("s_msg").textContent = text; $("s_msg").style.color = bad ? "var(--bad)" : ""; }
+
+// Left / right on a stepper, a select or a checkbox changes it.
+function adjust(e, d) {
+  if (e.classList.contains("stepper")) {
+    var step = +e.dataset.step, v = (parseInt(e.value, 10) || 0) + d * step;
+    e.value = Math.max(0, Math.min(v, +e.dataset.max));
+    return true;
+  }
+  if (e.tagName === "SELECT") {
+    e.selectedIndex = (e.selectedIndex + d + e.options.length) % e.options.length;
+    return true;
+  }
+  return false;
+}
+
+// ---- The remote ----
+var KEY = { LEFT: 37, UP: 38, RIGHT: 39, DOWN: 40, ENTER: 13, BACK: 10009, ESC: 27,
+            CH_UP: 427, CH_DOWN: 428, PLAY_PAUSE: 10252, FF: 417, REW: 412, PLAY: 415 };
+function registerKeys() {
+  try {
+    ["ChannelUp", "ChannelDown", "MediaPlayPause", "MediaPlay", "MediaFastForward", "MediaRewind"].forEach(function (k) {
+      tizen.tvinputdevice.registerKey(k);
+      KEY[k] = tizen.tvinputdevice.getKey(k).code;
+    });
+    KEY.CH_UP = KEY.ChannelUp; KEY.CH_DOWN = KEY.ChannelDown; KEY.PLAY_PAUSE = KEY.MediaPlayPause;
+    KEY.PLAY = KEY.MediaPlay; KEY.FF = KEY.MediaFastForward; KEY.REW = KEY.MediaRewind;
+  } catch (e) { /* not on a TV: the keyboard stands in */ }
+}
+
+function exitApp() {
+  try { tizen.application.getCurrentApplication().exit(); } catch (e) { /* not on a TV */ }
+}
+
+function onKey(e) {
+  var k = e.keyCode;
+  if (!$("settings").hidden) {
+    var f = focusables(), cur = f[settingsFocus];
+    if (k === KEY.BACK || k === KEY.ESC) { closeSettings(); e.preventDefault(); return; }
+    if (k === KEY.UP || k === KEY.DOWN) {
+      // Buttons sit in a row: up from any of them goes to the field above the first.
+      var firstBtn = f.indexOf($("s_save"));
+      if (k === KEY.UP) setFocus(settingsFocus > firstBtn ? firstBtn - 1 : settingsFocus - 1);
+      else setFocus(settingsFocus >= firstBtn ? settingsFocus : settingsFocus + 1);
+      e.preventDefault();
+      return;
+    }
+    if (k === KEY.LEFT || k === KEY.RIGHT) {
+      if (cur.tagName === "BUTTON") { setFocus(settingsFocus + (k === KEY.LEFT ? -1 : 1)); e.preventDefault(); }
+      else if (adjust(cur, k === KEY.LEFT ? -1 : 1)) e.preventDefault();
+      else if (cur.type === "text") { // to the field beside it, if there is one
+        var cell = cur.parentNode, next = k === KEY.LEFT ? cell.previousElementSibling : cell.nextElementSibling;
+        var to = next && cell.parentNode.classList.contains("row") ? next.querySelector("input, select") : null;
+        if (to) { setFocus(f.indexOf(to)); e.preventDefault(); }
+      }
+      return;
+    }
+    if (k === KEY.ENTER) {
+      if (cur.type === "checkbox") { cur.checked = !cur.checked; e.preventDefault(); }
+      else if (cur.tagName === "BUTTON") { cur.click(); e.preventDefault(); }
+      else if (cur.tagName === "SELECT") { adjust(cur, 1); e.preventDefault(); }
+      // A text field: the TV's on-screen keyboard opens.
+    }
+    return;
+  }
+  switch (k) {
+    case KEY.LEFT: mapPan(-0.25, 0); break;
+    case KEY.RIGHT: mapPan(0.25, 0); break;
+    case KEY.UP: mapPan(0, -0.25); break;
+    case KEY.DOWN: mapPan(0, 0.25); break;
+    case KEY.CH_UP: case KEY.FF: case 187: case 107: mapZoom(1); break;   // and + on a keyboard
+    case KEY.CH_DOWN: case KEY.REW: case 189: case 109: mapZoom(-1); break; // and -
+    case KEY.PLAY_PAUSE: case KEY.PLAY: case 48: mapCentre(); break;         // and 0
+    case KEY.ENTER: openSettings(); break;
+    case KEY.BACK: exitApp(); break;
+    default: return;
+  }
+  e.preventDefault();
+}
+
+function init() {
+  registerKeys();
+  // A map left up all day shouldn't give way to the screen saver.
+  try { webapis.appcommon.setScreenSaver(webapis.appcommon.AppCommonScreenSaverState.SCREEN_SAVER_OFF); } catch (e) { /* not on a TV */ }
+  document.addEventListener("keydown", onKey);
+  $("s_save").onclick = saveFromForm;
+  $("s_cancel").onclick = closeSettings;
+  $("s_forget").onclick = function () { AIS.forget(); refresh(); msg("Forgot all vessels."); };
+  $("attrib_sea").hidden = !CFG.seamarks;
+  mapInit();
+  panelInit();
+  showLeftEmpty();
+  feedConnect();
+  refresh();
+  setInterval(refresh, 2000);
+  if (!CFG.ws_url) openSettings(); // first run
+}
+init();

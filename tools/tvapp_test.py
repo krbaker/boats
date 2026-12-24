@@ -1,0 +1,218 @@
+"""Drive the TV app (tvapp/) in headless Chromium: decoder checks, then screenshots of a mock scene.
+
+    pip install playwright pillow && python -m playwright install chromium
+    python tools/tvapp_test.py [screenshot folder]
+
+Network is mocked: tiles are plain PNGs, NOAA/NWS answers come from the firmware's fixtures
+and a synthetic tide, and the AIS server is a mocked WebSocket sending encoded sentences.
+"""
+import io, json, math, sys, time, datetime
+from pathlib import Path
+from PIL import Image, ImageDraw
+from playwright.sync_api import sync_playwright
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = (ROOT / "tvapp" / "index.html").as_uri()
+FIX = ROOT / "firmware" / "test" / "host" / "fixtures" / "weather"
+OUT = Path(sys.argv[1] if len(sys.argv) > 1 else ".")
+
+# ---- AIS encoder ----
+class Bits:
+    def __init__(self): self.b = []
+    def put(self, v, n):
+        v &= (1 << n) - 1
+        self.b += [(v >> i) & 1 for i in range(n - 1, -1, -1)]
+        return self
+    def str(self, s, n):
+        s = s.ljust(n, "@")[:n]
+        for c in s: self.put(ord(c) - 64 if ord(c) >= 64 else ord(c), 6)
+        return self
+
+def deg(d): return int(round(d * 600000))
+
+def sentences(bits, seq=[0]):
+    b = bits.b
+    n = (len(b) + 5) // 6
+    fill = n * 6 - len(b)
+    b = b + [0] * fill
+    pl = ""
+    for i in range(n):
+        v = 0
+        for k in range(6): v = v << 1 | b[i * 6 + k]
+        pl += chr(v + 48 if v < 40 else v + 56)
+    parts = [pl[i:i + 60] for i in range(0, len(pl), 60)]
+    seq[0] = (seq[0] + 1) % 10
+    out = []
+    for i, p in enumerate(parts):
+        f = fill if i == len(parts) - 1 else 0
+        body = f"AIVDM,{len(parts)},{i + 1},{seq[0] if len(parts) > 1 else ''},A,{p},{f}"
+        cs = 0
+        for c in body: cs ^= ord(c)
+        out.append(f"!{body}*{cs:02X}")
+    return out
+
+def t1(mmsi, lat, lon, sog, cog, hdg, nav=0):
+    return sentences(Bits().put(1, 6).put(0, 2).put(mmsi, 30).put(nav, 4).put(0, 8).put(int(sog * 10), 10).put(0, 1)
+                     .put(deg(lon), 28).put(deg(lat), 27).put(int(cog * 10), 12).put(hdg, 9).put(0, 6).put(0, 2).put(0, 3).put(0, 1).put(0, 19))
+
+def t5(mmsi, name, callsign, stype, a, b, c, d, dest):
+    return sentences(Bits().put(5, 6).put(0, 2).put(mmsi, 30).put(0, 2).put(0, 30).str(callsign, 7).str(name, 20).put(stype, 8)
+                     .put(a, 9).put(b, 9).put(c, 6).put(d, 6).put(1, 4).put(0, 20).put(0, 8).str(dest, 20).put(0, 1).put(0, 1))
+
+def t18(mmsi, lat, lon, sog, cog, hdg=511):
+    return sentences(Bits().put(18, 6).put(0, 2).put(mmsi, 30).put(0, 8).put(int(sog * 10), 10).put(0, 1)
+                     .put(deg(lon), 28).put(deg(lat), 27).put(int(cog * 10), 12).put(hdg, 9).put(0, 6).put(0, 2).put(0, 8).put(0, 20))
+
+def t24a(mmsi, name):
+    return sentences(Bits().put(24, 6).put(0, 2).put(mmsi, 30).put(0, 2).str(name, 20))
+
+def t24b(mmsi, stype, a, b, c, d):
+    return sentences(Bits().put(24, 6).put(0, 2).put(mmsi, 30).put(1, 2).put(stype, 8).put(0, 42).str("", 7)
+                     .put(a, 9).put(b, 9).put(c, 6).put(d, 6).put(0, 6))
+
+def t21(mmsi, atype, name, lat, lon, virtual=False, off=False):
+    return sentences(Bits().put(21, 6).put(0, 2).put(mmsi, 30).put(atype, 5).str(name, 20).put(1, 1)
+                     .put(deg(lon), 28).put(deg(lat), 27).put(0, 9).put(0, 9).put(0, 6).put(0, 6).put(1, 4)
+                     .put(30, 6).put(1 if off else 0, 1).put(0, 8).put(0, 1).put(1 if virtual else 0, 1).put(0, 1).put(0, 1))
+
+def t9(mmsi, lat, lon, alt, sog, cog):
+    return sentences(Bits().put(9, 6).put(0, 2).put(mmsi, 30).put(alt, 12).put(sog, 10).put(0, 1)
+                     .put(deg(lon), 28).put(deg(lat), 27).put(int(cog * 10), 12).put(0, 40))
+
+def t8met(mmsi, lat, lon, wind, wdir, air_c):
+    b = Bits().put(8, 6).put(0, 2).put(mmsi, 30).put(0, 2).put(1, 10).put(31, 6)
+    b.put(int(round(lon * 60000)), 25).put(int(round(lat * 60000)), 24).put(0, 1).put(23, 5).put(12, 5).put(0, 6)
+    b.put(wind, 7).put(wind + 5, 7).put(wdir, 9).put(wdir, 9).put(int(air_c * 10), 11).put(80, 7).put(100, 10)
+    b.put(1013 - 799, 9).put(0, 2).put(127, 7).put(4001, 12).put(3, 2).put(255, 8).put(360, 9)
+    b.put(255, 8).put(360, 9).put(31, 5).put(255, 8).put(360, 9).put(31, 5)  # currents 2, 3 n/a
+    b.put(12, 8).put(5, 6).put(200, 9).put(255, 8).put(63, 6).put(360, 9).put(3, 4).put(120, 10).put(3, 3).put(510, 9)
+    b.put(3, 2).put(0, 6)
+    return sentences(b)
+
+LAT0, LON0 = 47.62, -122.42
+SCENE = []
+SCENE += t5(366123000, "WALLA WALLA", "WDB123", 60, 100, 40, 15, 15, "SEATTLE") + t1(366123000, 47.605, -122.40, 15.2, 270, 268)
+SCENE += t5(538001234, "EVER GIVEN", "V7AB1", 70, 300, 99, 30, 29, "TACOMA") + t1(538001234, 47.65, -122.45, 11.0, 190, 192)
+SCENE += t5(636012345, "PACIFIC TANKER", "D5XY", 80, 180, 40, 16, 16, "ANACORTES") + t1(636012345, 47.58, -122.47, 0, 0, 45, nav=1)
+SCENE += t5(367555000, "TUG ROSE", "WTR1", 52, 20, 10, 5, 5, "") + t1(367555000, 47.63, -122.38, 6.5, 30, 28)
+SCENE += t24a(338111222, "SEA BREEZE") + t24b(338111222, 36, 8, 4, 2, 2) + t18(338111222, 47.64, -122.43, 5.2, 120)
+SCENE += t24a(338222333, "FISH ON") + t24b(338222333, 30, 10, 5, 2, 2) + t18(338222333, 47.60, -122.44, 0.1, 0)
+SCENE += t21(993672072, 25, "SEATTLE LT 3", 47.6005, -122.3650)
+SCENE += t21(993672073, 24, "DUWAMISH LT 2", 47.592, -122.37)
+SCENE += t21(993672074, 9, "N CARDINAL", 47.615, -122.48, virtual=True)
+SCENE += t9(111366001, 47.66, -122.39, 300, 110, 200)
+SCENE += t1(970123456, 47.61, -122.455, 1.0, 90, 511, nav=14)
+SCENE += t8met(3669999, 47.635, -122.46, 18, 200, 9.5)
+
+
+def tile_png():
+    im = Image.new("RGB", (256, 256), (170, 211, 223))
+    d = ImageDraw.Draw(im)
+    d.rectangle([0, 0, 255, 255], outline=(150, 190, 205))
+    buf = io.BytesIO(); im.save(buf, "PNG"); return buf.getvalue()
+def empty_png():
+    buf = io.BytesIO(); Image.new("RGBA", (256, 256), (0, 0, 0, 0)).save(buf, "PNG"); return buf.getvalue()
+
+def tide_json(interval):
+    start = datetime.datetime.now(datetime.timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0) - datetime.timedelta(days=1)
+    preds = []
+    if interval == "30":
+        for i in range(0, 72 * 2 + 48):
+            t = start + datetime.timedelta(minutes=30 * i)
+            h = 6 + 5 * math.sin(2 * math.pi * (i * 0.5) / 12.42)
+            preds.append({"t": t.strftime("%Y-%m-%d %H:%M"), "v": f"{h:.3f}"})
+    else:
+        for k in range(0, 14):
+            hrs = 12.42 * (k / 2) + 12.42 / 4
+            t = start + datetime.timedelta(hours=hrs)
+            hi = k % 2 == 0
+            preds.append({"t": t.strftime("%Y-%m-%d %H:%M"), "v": "11.0" if hi else "1.0", "type": "H" if hi else "L"})
+    return json.dumps({"predictions": preds})
+
+def route(r):
+    u = r.request.url
+    if "tile.openstreetmap" in u: return r.fulfill(body=tile_png(), content_type="image/png")
+    if "openseamap" in u: return r.fulfill(body=empty_png(), content_type="image/png")
+    if "mdapi" in u: return r.fulfill(body=json.dumps({"stations": [{"name": "Seattle"}]}), content_type="application/json")
+    if "datagetter" in u: return r.fulfill(body=tide_json("hilo" if "interval=hilo" in u else "30"), content_type="application/json")
+    if "ndbc" in u: return r.fulfill(body=(FIX / "ndbc_46088.txt").read_text())
+    if "tgftp" in u:
+        return r.fulfill(body=(FIX / "nws_marine_PZZ135.txt").read_text()) if "/coastal/" in u else r.fulfill(status=404, body="")
+    if "alerts" in u: return r.fulfill(body=(FIX / "nws_alerts_marine.json").read_text(), content_type="application/geo+json")
+    if u.startswith("file:"): return r.continue_()
+    print("unexpected request", u); return r.abort()
+
+SETTINGS = {"ws_url": "ws://aisserver.test:8080/", "center_lat": LAT0, "center_lon": LON0, "zoom": 13,
+            "tide_station": "9447130", "wx_zone": "PZZ135", "wx_buoy": "46088"}
+
+def main():
+    errors = []
+    with sync_playwright() as p:
+        br = p.chromium.launch()
+        page = br.new_page(viewport={"width": 1920, "height": 1080})
+        page.on("console", lambda m: m.type in ("error", "warning") and errors.append(m.text))
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.route("**/*", route)
+        def ws_handler(ws):
+            blob = ("\r\n".join(SCENE[:6]) + "\r\n").encode()   # as a TCP bridge: binary, cut mid-sentence
+            for a, b in ((0, 50), (50, 131), (131, len(blob))): ws.send(blob[a:b])
+            for s in SCENE[6:]: ws.send(s)         # and one a message
+        page.route_web_socket("ws://aisserver.test:8080/", ws_handler)
+        page.add_init_script(f"localStorage.setItem('ais_tv_settings_v1', {json.dumps(json.dumps(SETTINGS))});")
+        page.goto(APP)
+
+        # ---- decoder checks against firmware/test/host/test_ais.c ----
+        res = page.evaluate("""() => {
+          const out = [];
+          const ok = (c, what) => { if (!c) out.push('FAIL ' + what); };
+          let r = AIS.parseLine('!AIVDM,1,1,,A,15RTgt0PAso;90TKcjM8h6g208CQ,0*4A\\r\\n', 0);
+          ok(r && r.type === 1 && r.mmsi === 371798000 && r.cls === 'A', 'type 1 ids');
+          ok(r && Math.abs(r.lat - 48.38163) < 1e-4 && Math.abs(r.lon + 123.39538) < 1e-4, 'type 1 pos');
+          ok(r && Math.abs(r.sog - 12.3) < 1e-3 && Math.abs(r.cog - 224) < 1e-3 && r.heading === 215, 'type 1 motion');
+          ok(AIS.parseLine('!AIVDM,2,1,1,A,55?MbV02;H;s<HtKR20EHE:0@T4@Dn2222222216L961O5Gf0NSQEp6ClRp8,0*1C', 100) === null, 'frag pending');
+          r = AIS.parseLine('!AIVDM,2,2,1,A,88888888880,2*25', 200);
+          ok(r && r.type === 5 && r.mmsi === 351759000 && r.name === 'EVER DIADEM' && r.callsign === '3FOF8' &&
+             r.destination === 'NEW YORK' && r.ship_type === 70 && r.dim.join() === '225,70,1,31', 'type 5');
+          AIS.parseLine('!AIVDM,2,1,1,A,55?MbV02;H;s<HtKR20EHE:0@T4@Dn2222222216L961O5Gf0NSQEp6ClRp8,0*1C', 0);
+          ok(AIS.parseLine('!AIVDM,2,2,1,A,88888888880,2*25', 2500) === null, 'frag timeout');
+          for (const l of ['\\\\s:rORBCOMM000,c:1696300000*4F\\\\!AIVDM,1,1,,A,15RTgt0PAso;90TKcjM8h6g208CQ,0*4A',
+                           '2023-10-03T01:02:03.456Z !AIVDM,1,1,,A,15RTgt0PAso;90TKcjM8h6g208CQ,0*4A',
+                           '!AIVDM,1,1,,A,15RTgt0PAso;90TKcjM8h6g208CQ,0*4A,rMySource,1696300000']) {
+            r = AIS.parseLine(l, 0); ok(r && r.mmsi === 371798000, 'prefix ' + l.slice(0, 20));
+          }
+          ok(AIS.parseLine('!AIVDM,1,1,,A,15RTgt0PAso;90TKcjM8h6g208CQ,0*4B', 0) === null, 'bad checksum');
+          const bc = AIS.stats.bad_checksum;
+          ok(AIS.parseLine('$PGHP,1,2023,10,3,1,2,3,0,,,,,*00 !BSVDM,1,1,,A,15RTgt0PAso;90TKcjM8h6g208CQ,0*4A', 0) === null && AIS.stats.bad_checksum === bc + 1, 'BSVDM rejected on checksum');
+          ok(AIS.parseLine('garbage !!! ,,,***', 0) === null, 'garbage');
+          return out;
+        }""")
+        print("decoder:", "ok" if not res else res)
+
+        page.wait_for_timeout(4000)
+        state = page.evaluate("""() => ({
+          vessels: MAP.vessels.map(v => [v.mmsi, v.name, v.type, v.class, v.beacon_active]),
+          met: MAP.met.map(m => [m.mmsi, m.wind_kn, m.wind_dir, m.air_c, m.pressure_hpa, m.stale]),
+          feed: document.getElementById('feed_text').textContent,
+          range: document.getElementById('map_range').textContent,
+          tide: document.getElementById('tide_info').innerText,
+          buoy: document.getElementById('buoy_info').innerText,
+          fc: document.getElementById('fc_info').innerText.slice(0, 300),
+        })""")
+        for k, v in state.items(): print(k, ":", v)
+        page.screenshot(path=str(OUT / "tv_main.png"))
+
+        page.keyboard.press("Enter")       # settings
+        page.keyboard.press("ArrowDown")
+        page.keyboard.press("ArrowDown")
+        page.wait_for_timeout(300)
+        page.screenshot(path=str(OUT / "tv_settings.png"))
+        page.keyboard.press("Escape")
+        for _ in range(2): page.keyboard.press("Equal")  # zoom in (+) twice
+        page.keyboard.press("ArrowRight")
+        page.wait_for_timeout(800)
+        print("zoomed range:", page.evaluate("document.getElementById('map_range').textContent"))
+        page.screenshot(path=str(OUT / "tv_zoomed.png"))
+        br.close()
+    print("console errors:", errors or "none")
+
+main()

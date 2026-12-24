@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1920, initial-scale=1">
+<title>AIS Display</title>
+<link rel="stylesheet" href="css/app.css">
+<!-- Samsung's TV web APIs (used to keep the screen saver off). Not there in a desktop browser: harmless. -->
+<script src="$WEBAPIS/webapis/webapis.js"></script>
+</head>
+<body>
+<div id="app">
+
+  <!-- ===================== Left: clock, tides and weather ===================== -->
+  <aside id="left">
+    <div id="clock">–</div>
+    <div id="date"></div>
+
+    <section id="tide_sec" hidden>
+      <h2 id="tide_title">Tide</h2>
+      <canvas id="tide_graph"></canvas>
+      <div id="tide_info"></div>
+    </section>
+
+    <section id="buoy_sec" hidden>
+      <h2 id="buoy_title">Buoy</h2>
+      <div id="buoy_info"></div>
+    </section>
+
+    <section id="fc_sec" class="grow" hidden>
+      <h2 id="fc_title">Marine forecast</h2>
+      <div id="fc_info"></div>
+    </section>
+
+    <section id="left_empty" class="hint" hidden>Add a NOAA tide station, an NDBC buoy and a marine forecast zone in
+      Settings (press OK) to show tides and weather here.</section>
+  </aside>
+
+  <!-- ===================== Middle: the map ===================== -->
+  <main id="map_wrap">
+    <canvas id="map_canvas"></canvas>
+    <div id="map_zoom"><span id="map_range">–</span></div>
+    <div id="keys">◀ ▲ ▼ ▶ move · CH + / − zoom · ▶❚❚ back to centre · OK settings</div>
+    <div id="attrib">© OpenStreetMap contributors<span id="attrib_sea"> · © OpenSeaMap</span></div>
+  </main>
+
+  <!-- ===================== Right: vessels ===================== -->
+  <aside id="right">
+    <div id="feed"><span id="feed_dot"></span><span id="feed_text">Not connected</span></div>
+    <h2>Vessels <span id="vessel_count" class="muted"></span></h2>
+    <div class="hint">Heard in the last 10 minutes, nearest the centre first.</div>
+    <div id="vessel_list"></div>
+  </aside>
+</div>
+
+<!-- ===================== Settings (OK on the remote) ===================== -->
+<div id="settings" hidden>
+  <div class="box">
+    <h1>Settings</h1>
+    <div class="cols">
+      <div>
+        <h2>AIS server</h2>
+        <label for="s_ws_url">WebSocket address</label>
+        <input id="s_ws_url" type="text" placeholder="ws://192.168.1.50:8080/" autocapitalize="off" spellcheck="false">
+        <div class="hint">A WebSocket that sends NMEA 0183 AIS sentences (<code>!AIVDM</code>), one or more lines a message.</div>
+
+        <h2>Centre position</h2>
+        <div class="row">
+          <div><label for="s_center_lat">Latitude</label><input id="s_center_lat" type="text" inputmode="decimal" placeholder="47.6062"></div>
+          <div><label for="s_center_lon">Longitude</label><input id="s_center_lon" type="text" inputmode="decimal" placeholder="-122.3321"></div>
+        </div>
+        <div class="hint">The middle of the map, and where distances to vessels are measured from.</div>
+
+        <h2>Tides &amp; weather</h2>
+        <label for="s_tide_station">NOAA tide station ID</label>
+        <input id="s_tide_station" type="text" inputmode="numeric" placeholder="9447130">
+        <div class="row">
+          <div><label for="s_wx_zone">NOAA marine forecast zone</label><input id="s_wx_zone" type="text" placeholder="PZZ135" maxlength="6"></div>
+          <div><label for="s_wx_buoy">NDBC buoy</label><input id="s_wx_buoy" type="text" placeholder="46088" maxlength="7"></div>
+        </div>
+        <div class="hint">Station IDs are on tidesandcurrents.noaa.gov, zones on weather.gov/marine, buoys on ndbc.noaa.gov.
+          Leave any empty to go without.</div>
+      </div>
+
+      <div>
+        <h2>Map</h2>
+        <label class="check"><input id="s_seamarks" type="checkbox"> OpenSeaMap seamarks over the map</label>
+        <label for="s_tile_url">Map tiles</label>
+        <input id="s_tile_url" type="text" autocapitalize="off" spellcheck="false">
+
+        <h2>Labels &amp; filters</h2>
+        <label class="check"><input id="s_label_name" type="checkbox"> Label vessels with their names</label>
+        <label class="check"><input id="s_label_speed" type="checkbox"> Label vessels with their speed</label>
+        <div class="row">
+          <div><label for="s_min_len_ft">Shortest vessel (ft, 0 = all)</label><input id="s_min_len_ft" class="stepper" data-step="10" data-max="1000" type="text" readonly></div>
+          <div><label for="s_min_speed_kn">Slowest vessel (kn, 0 = all)</label><input id="s_min_speed_kn" class="stepper" data-step="1" data-max="50" type="text" readonly></div>
+        </div>
+        <div class="row">
+          <div><label for="s_mode">Below the limits</label>
+            <select id="s_mode"><option value="label">Hide the label</option><option value="vessel">Hide the vessel</option></select></div>
+          <div><label for="s_order">On top</label>
+            <select id="s_order"><option value="size">Largest</option><option value="speed">Fastest</option></select></div>
+        </div>
+        <label class="check"><input id="s_include_unknown" type="checkbox"> Vessels of unknown size or speed pass the limits</label>
+        <div class="hint">◀ ▶ change the numbers and choices.</div>
+      </div>
+    </div>
+    <div class="buttons">
+      <button id="s_save">Save</button>
+      <button id="s_cancel" class="secondary">Cancel</button>
+      <button id="s_forget" class="secondary">Forget all vessels</button>
+      <span class="msg" id="s_msg"></span>
+    </div>
+  </div>
+</div>
+
+<script src="js/ais.js"></script>
+<script src="js/map.js"></script>
+<script src="js/panel.js"></script>
+<script src="js/main.js"></script>
+</body>
+</html>

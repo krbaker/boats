@@ -1,0 +1,85 @@
+/* The web page's colours (firmware/main/web/index.html), sized for a 1920 x 1080 TV seen from a sofa.
+   Flexbox, not grid: the 2018 TVs' browser (Chromium 56) has no CSS grid. */
+:root { --bg:#0d1b2a; --card:#1b2b3f; --fg:#e8eef5; --muted:#8fa3b8; --accent:#3fa7f5; --ok:#3ccf7a; --bad:#f2545b; --warn:#f5b13f; }
+* { box-sizing: border-box; }
+html, body { margin:0; width:1920px; height:1080px; overflow:hidden; background:var(--bg); color:var(--fg);
+             font:22px/1.35 "SamsungOne", system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+#app { display:flex; width:100%; height:100%; }
+h1 { font-size:34px; margin:0 0 16px; }
+h2 { font-size:22px; margin:0 0 10px; color:var(--accent); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.hint { color:var(--muted); font-size:18px; }
+.muted { color:var(--muted); font-weight:normal; }
+code { background:#0f2133; padding:1px 6px; border-radius:4px; }
+section { background:var(--card); border-radius:12px; padding:14px 16px; margin-top:14px; flex:none; }
+section.grow { flex:1 1 auto; min-height:0; overflow:hidden; position:relative; }
+/* A long forecast fades out at the bottom rather than ending mid-line. */
+section.grow:after { content:""; position:absolute; left:0; right:0; bottom:0; height:48px; border-radius:0 0 12px 12px;
+                     background:linear-gradient(rgba(27,43,63,0), var(--card)); }
+.kv { display:flex; justify-content:space-between; gap:12px; padding:2px 0; }
+.kv span { color:var(--muted); }
+.kv b { font-weight:600; text-align:right; }
+.big { font-size:30px; font-weight:700; margin:4px 0 6px; }
+
+/* ---- Left: clock, tides, weather ---- */
+#left { width:420px; flex:none; display:flex; flex-direction:column; padding:20px 16px 20px 20px; }
+#clock { font-size:64px; font-weight:700; line-height:1.05; }
+#date { color:var(--muted); font-size:22px; }
+#tide_graph { display:block; width:100%; height:210px; }
+#fc_info p { margin:8px 0 0; font-size:19px; }
+#fc_info p b { color:var(--fg); }
+.alert { border-radius:8px; padding:6px 10px; margin:4px 0 8px; font-size:19px; }
+.alert.bad { background:#5a1820; border:2px solid var(--bad); }
+.alert.warn { background:#4a3a14; border:2px solid var(--warn); }
+
+/* ---- Middle: map ---- */
+#map_wrap { flex:1 1 auto; position:relative; min-width:0; margin:20px 0; border-radius:12px; overflow:hidden; background:var(--bg); }
+#map_canvas { display:block; width:100%; height:100%; }
+#map_zoom { position:absolute; top:14px; right:14px; background:rgba(10,22,34,.85); border-radius:8px; padding:6px 14px;
+            font-weight:700; font-size:24px; }
+#keys { position:absolute; left:14px; bottom:14px; background:rgba(10,22,34,.85); border-radius:8px; padding:6px 12px;
+        font-size:17px; color:var(--muted); }
+#attrib { position:absolute; right:0; bottom:0; background:rgba(255,255,255,.75); color:#333; font-size:13px; padding:2px 6px;
+          border-top-left-radius:6px; }
+
+/* ---- Right: vessels ---- */
+#right { width:480px; flex:none; display:flex; flex-direction:column; padding:20px 20px 20px 16px; }
+#right h2 { margin-top:14px; margin-bottom:2px; }
+#feed { display:flex; align-items:center; gap:10px; background:var(--card); border-radius:12px; padding:12px 16px; font-size:19px; }
+#feed_dot { width:14px; height:14px; border-radius:50%; background:#5b6b7c; flex:none; }
+#feed.ok #feed_dot { background:var(--ok); }
+#feed.bad #feed_dot { background:var(--bad); }
+#feed_text { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#vessel_list { flex:1 1 auto; min-height:0; overflow:hidden; margin-top:10px; }
+.v { background:var(--card); border-radius:10px; padding:7px 12px; margin-bottom:6px; }
+.v .l1, .v .l2 { display:flex; justify-content:space-between; gap:10px; white-space:nowrap; }
+.v .l1 b { overflow:hidden; text-overflow:ellipsis; }
+.v .l2 { color:var(--muted); font-size:18px; }
+.v .l2 .t { overflow:hidden; text-overflow:ellipsis; }
+.v .cc { display:inline-block; min-width:34px; font-size:15px; font-weight:700; color:var(--fg); background:#33475e;
+         border-radius:4px; padding:0 4px; margin-right:6px; text-align:center; }
+
+/* ---- Settings ---- */
+#settings { position:fixed; left:0; top:0; width:1920px; height:1080px; background:rgba(5,12,20,.88); display:flex;
+            align-items:center; justify-content:center; }
+#settings[hidden] { display:none; }
+#settings .box { width:1500px; background:var(--bg); border:2px solid #26384d; border-radius:16px; padding:28px 36px; }
+#settings .cols { display:flex; gap:48px; }
+#settings .cols > div { flex:1 1 0; }
+#settings h2 { margin:18px 0 4px; }
+#settings .hint { margin-top:6px; font-size:17px; }
+label { display:block; margin:10px 0 4px; color:var(--muted); font-size:18px; }
+input, select { width:100%; padding:8px 12px; border-radius:8px; border:2px solid #33475e; background:#0f2133; color:var(--fg);
+                font-size:22px; font-family:inherit; }
+input.stepper { text-align:center; caret-color:transparent; }
+.row { display:flex; gap:16px; }
+.row > div { flex:1 1 0; }
+label.check { display:flex; align-items:center; gap:12px; color:var(--fg); font-size:21px; margin:12px 0 4px; padding:4px 6px;
+              border:2px solid transparent; border-radius:8px; }
+label.check input { width:26px; height:26px; margin:0; }
+button { margin:0; padding:10px 26px; border:2px solid transparent; border-radius:8px; background:var(--accent); color:#04121f;
+         font-weight:700; font-size:22px; font-family:inherit; }
+button.secondary { background:#33475e; color:var(--fg); }
+.buttons { display:flex; align-items:center; gap:16px; margin-top:26px; }
+.msg { font-size:19px; color:var(--ok); }
+/* What the remote's OK acts on. */
+.focus { outline:none; border-color:var(--warn) !important; box-shadow:0 0 0 3px rgba(245,177,63,.45); }
