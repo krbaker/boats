@@ -259,6 +259,28 @@ var AIS = (function () {
     }
   }
 
+  // An AISHub record (ws.php, format=0: raw AIS values) as a report.
+  function fromAishub(h) {
+    var num = function (x) { return x === undefined || x === null || x === "" ? undefined : Number(x); };
+    var r = { source: "aishub", mmsi: num(h.MMSI), dynamic: true };
+    if (!(r.mmsi > 0)) return null;
+    if (num(h.TIME) > 0) r.time = num(h.TIME) * 1000;
+    var lat = num(h.LATITUDE), lon = num(h.LONGITUDE);
+    if (lat !== undefined && lon !== undefined) setPos(r, lon, lat, 600000);
+    if (num(h.SOG) !== undefined) setSog(r, num(h.SOG));
+    if (num(h.COG) !== undefined) setCog(r, num(h.COG));
+    if (num(h.HEADING) !== undefined) setHeading(r, num(h.HEADING));
+    if (num(h.NAVSTAT) >= 0 && num(h.NAVSTAT) <= 15) r.nav_status = num(h.NAVSTAT);
+    var str = function (x) { return x ? String(x).replace(/@+$/, "").trim() : ""; };
+    if (str(h.NAME)) r.name = str(h.NAME);
+    if (str(h.CALLSIGN)) r.callsign = str(h.CALLSIGN);
+    if (str(h.DEST)) r.destination = str(h.DEST);
+    if (num(h.TYPE) > 0 && num(h.TYPE) < 100) r.ship_type = num(h.TYPE);
+    var d = [num(h.A) || 0, num(h.B) || 0, num(h.C) || 0, num(h.D) || 0];
+    if (d[0] + d[1] > 0) r.dim = d;
+    return r;
+  }
+
   // ---- Display strings ----
   function shipTypeStr(t) {
     var names = { 0: "Not available", 30: "Fishing", 31: "Towing", 32: "Towing", 33: "Dredging", 34: "Diving ops",
@@ -431,12 +453,25 @@ var AIS = (function () {
     }
     var v = vessels[r.mmsi] || (vessels[r.mmsi] = newVessel(r.mmsi));
     if (r.cls && !(v.cls === "AtoN" && r.cls !== "AtoN")) v.cls = r.cls;
-    // A position report that leaves out speed, course or heading means "not available now".
-    if (r.dynamic) { delete v.sog; delete v.cog; delete v.heading; }
-    ["lat", "lon", "sog", "cog", "heading", "nav_status", "name", "callsign", "destination", "dim", "alt_m",
-     "aton_type", "virtual", "off_position"].forEach(function (k) { if (r[k] !== undefined) v[k] = r[k]; });
-    if (r.ship_type) v.ship_type = r.ship_type;
-    v.last = now;
+    // When the report was made: the WebSocket's arrive as they're sent (now), AISHub's carry their own
+    // time and can be minutes old. Motion and position only ever move forward in time, so a delayed
+    // AISHub report never replaces a newer one from the WebSocket.
+    var t = Math.min(r.time !== undefined ? r.time : now, now);
+    if (r.dynamic && t >= (v.pos_time || 0)) {
+      // A position report that leaves out speed, course or heading means "not available now".
+      delete v.sog; delete v.cog; delete v.heading;
+      ["lat", "lon", "sog", "cog", "heading", "nav_status", "alt_m"].forEach(function (k) { if (r[k] !== undefined) v[k] = r[k]; });
+      v.pos_time = t;
+    }
+    // Static data. AISHub's only fills in what the vessel's own messages haven't given.
+    ["name", "callsign", "destination", "dim", "aton_type", "virtual", "off_position", "ship_type"].forEach(function (k) {
+      if (r[k] === undefined || r[k] === "" || (k === "ship_type" && !r[k])) return;
+      if (r.source === "aishub" && v[k] !== undefined && v[k] !== "" && !(k === "ship_type" && !v[k])) return;
+      v[k] = r[k];
+    });
+    if (!r.dynamic && r.lat !== undefined && t >= (v.pos_time || 0)) { v.lat = r.lat; v.lon = r.lon; v.pos_time = t; } // AtoN
+    v.last = Math.max(v.last, t);
+    if (r.source === "aishub") v.via_hub = true; else v.via_ws = true;
     v.msgs = (v.msgs || 0) + 1;
     if (v.cls !== "AtoN" && (r.name || r.ship_type || r.dim || r.callsign)) {
       cache[v.mmsi] = { n: v.name || undefined, s: v.ship_type || undefined, d: v.dim, c: v.callsign, k: v.cls, t: Date.now() };
@@ -480,6 +515,6 @@ var AIS = (function () {
 
   function forget() { vessels = {}; cache = {}; cacheDirty = true; saveCache(); }
 
-  return { parseLine: parseLine, decodePayload: decodePayload, update: update, list: list, metList: metList,
+  return { parseLine: parseLine, decodePayload: decodePayload, fromAishub: fromAishub, update: update, list: list, metList: metList,
            stats: stats, forget: forget, shipTypeStr: shipTypeStr };
 })();

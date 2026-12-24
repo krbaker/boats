@@ -6,31 +6,38 @@ the display's web page:
 - **Middle:** the map, drawn the way the display's own map draws it (vessels sized and coloured by type, course
   vectors, aids to navigation, AIS-SART/MOB/EPIRB beacons, SAR aircraft, AIS weather stations, labels and
   filters). It's drawn over OpenStreetMap tiles with OpenSeaMap seamarks, not a map-builder chart set.
-- **Right:** the vessels heard in the last 10 minutes, nearest the centre first, and the AIS server's status.
+- **Right:** the vessels heard in the last 10 minutes, nearest the centre first, and the AIS sources' status.
 - **Left:** the clock, a NOAA tide station's graph (the last 6 hours and the next 24) with the next high and low, an
   NDBC buoy (waves, wind, pressure, temperatures), and the NWS marine forecast for a zone with its watches, warnings
   and advisories.
 
-It has no SDR, network setup, retransmitting or TCP server. Its only input is an AIS server.
+It has no SDR, network setup, retransmitting or TCP server. Its only inputs are AIS sources: a WebSocket, AISHub, or
+both at once.
 
-## The AIS server
+## AIS sources
 
-The app connects to a **WebSocket** that sends NMEA 0183 AIS sentences (`!AIVDM`/`!AIVDO`). A message can hold one
-sentence or several lines, and a sentence can be split across messages. Time stamps and TAG blocks before a sentence
-are ignored, as on the display.
-
-An AIS display (or headless receiver) with an RTL-SDR dongle serves one itself: on its web page, open the **AIS TX** tab,
-turn on **WebSocket server**, and set the AIS server in the app to `ws://<the display's address>:8080/`. It sends what
-that unit's dongle decodes, not what the unit gets from its own network feed.
-
-Any other TCP feed needs a bridge, because Samsung TV web apps can't open plain TCP connections. For example,
+**A WebSocket** that sends NMEA 0183 AIS sentences (`!AIVDM`/`!AIVDO`). A message can hold one sentence or several
+lines, and a sentence can be split across messages. Time stamps and TAG blocks before a sentence are ignored, as on the
+display. Samsung TV web apps can't open plain TCP connections, so a TCP feed needs a bridge. For example,
 [websockify](https://github.com/novnc/websockify) on any always-on machine:
 
     pip install websockify
-    websockify 8080 192.168.1.50:10110      # a TCP NMEA feed
+    websockify 8080 192.168.1.50:10110      # a TCP NMEA feed, e.g. an AIS display's own TCP server
 
-Then set the AIS server in the app to `ws://<that machine>:8080/`. To try it without a receiver, run
+Then set the WebSocket address in the app to `ws://<that machine>:8080/`. To try it without a receiver, run
 `python3 tools/ais_sim.py` and bridge port 10110.
+
+**[AISHub](https://www.aishub.net/api)**, for stations that share their data with it. Every sharing station gets an
+API key. The app asks for the vessels within 10 nm of the centre position heard in the last 10 minutes, once every
+65 seconds (AISHub refuses requests more often than once a minute, so don't use the same key anywhere else at the same
+time). AISHub has ships' positions and static data (name, call sign, type, size, destination), but no aids to
+navigation, weather stations, beacons' safety messages or SAR aircraft. It also covers other contributors' stations,
+so it shows more than your own receiver hears.
+
+**With both:** a vessel's position, speed, course and heading are only replaced by a newer report. A WebSocket report
+is timed when it arrives, and an AISHub one by its own time stamp, so a delayed AISHub record never moves a vessel back
+to where it was. AISHub's name, type and size only fill in what the vessel's own messages haven't given. The status at
+the top of the vessel list shows each source.
 
 ## Remote
 
@@ -44,7 +51,7 @@ Then set the AIS server in the app to `ws://<that machine>:8080/`. To try it wit
 
 On a computer the keyboard stands in: arrows, `+`/`-`, `0`, Enter and Esc.
 
-Settings opens by itself the first time. The settings (AIS server, centre position, tide station, forecast zone,
+Settings opens by itself the first time. The settings (AIS sources, centre position, tide station, forecast zone,
 buoy, map tiles and the label and filter options, which work like the display's) are kept on the TV. So are the names,
 types and sizes of vessels heard before, so a returning vessel shows its name straight away (Settings → **Forget all
 vessels** clears them). The app turns the TV's screen saver off while it runs.
@@ -70,8 +77,8 @@ profile, with the TV's DUID added: the TV must be connected for that).
 ## Testing on a computer
 
 `tools/tvapp_test.py` loads the app in headless Chromium with the network mocked (map tiles, NOAA and NWS from the
-firmware's test fixtures, and a WebSocket sending encoded AIS). It checks the decoder against the firmware's test
-cases and saves screenshots:
+firmware's test fixtures, a WebSocket sending encoded AIS, and AISHub). It checks the decoder against the firmware's
+test cases, checks that a delayed AISHub report doesn't overwrite a newer WebSocket one, and saves screenshots:
 
     pip install playwright pillow && python -m playwright install chromium
     python tools/tvapp_test.py /tmp
@@ -89,7 +96,7 @@ empty there, because a normal web page isn't allowed to fetch from NOAA's and NW
 | `js/ais.js` | The AIS decoder and vessel list, a port of `firmware/components/ais/ais.c` and `main/ais/vessel_db.c` |
 | `js/map.js` | The map, a port of the web page's map (`firmware/main/web/index.html`) on web-Mercator tiles |
 | `js/panel.js` | Tides, buoy and marine forecast, parsed as `firmware/main/tide/` and `components/weather_parse/` do |
-| `js/main.js` | Settings, the WebSocket, the vessel list and the remote |
+| `js/main.js` | Settings, the WebSocket and AISHub, the vessel list and the remote |
 
 The code avoids language features newer than the 2018 TVs' browser (Chromium 56): no optional chaining, `??`,
 object spread or CSS grid. When the display's map or decoder rules change, change these copies to match.

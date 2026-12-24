@@ -46,7 +46,10 @@
 
   <!-- ===================== Right: vessels ===================== -->
   <aside id="right">
-    <div id="feed"><span id="feed_dot"></span><span id="feed_text">Not connected</span></div>
+    <div id="feeds">
+      <div class="feed" id="feed_ws"><span class="dot"></span><span class="text"></span></div>
+      <div class="feed" id="feed_hub" hidden><span class="dot"></span><span class="text"></span></div>
+    </div>
     <h2>Vessels <span id="vessel_count" class="muted"></span></h2>
     <div class="hint">Heard in the last 10 minutes, nearest the centre first.</div>
     <div id="vessel_list"></div>
@@ -59,10 +62,14 @@
     <h1>Settings</h1>
     <div class="cols">
       <div>
-        <h2>AIS server</h2>
+        <h2>AIS sources</h2>
         <label for="s_ws_url">WebSocket address</label>
         <input id="s_ws_url" type="text" placeholder="ws://192.168.1.50:8080/" autocapitalize="off" spellcheck="false">
         <div class="hint">A WebSocket that sends NMEA 0183 AIS sentences (<code>!AIVDM</code>), one or more lines a message.</div>
+        <label for="s_aishub_key">AISHub API key</label>
+        <input id="s_aishub_key" type="text" autocapitalize="off" spellcheck="false">
+        <div class="hint">For stations that share their data with AISHub: vessels within 10 nm of the centre, once a minute.
+          Use either source or both; a vessel's position is only ever replaced by a newer one.</div>
 
         <h2>Centre position</h2>
         <div class="row">

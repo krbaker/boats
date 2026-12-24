@@ -1,10 +1,10 @@
-// Settings, the WebSocket feed, the vessel list and the remote control.
+// Settings, the AIS sources (a WebSocket and AISHub), the vessel list and the remote control.
 "use strict";
 
 var SETTINGS_KEY = "ais_tv_settings_v1";
 var SEAMARK_URL = "https://tiles.openseamap.org/seamark/{z}/{x}/{y}.png";
 var DEFAULTS = {
-  ws_url: "", center_lat: 0, center_lon: 0, zoom: 13,
+  ws_url: "", aishub_key: "", center_lat: 0, center_lon: 0, zoom: 13,
   tide_station: "", wx_zone: "", wx_buoy: "",
   tile_url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png", seamarks: true,
   // As the display's defaults (firmware/main/config/settings.c).
@@ -26,7 +26,7 @@ function loadSettings() {
 function saveSettings() { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(CFG)); } catch (e) { /* ignore */ } }
 function $(id) { return document.getElementById(id); }
 
-// ---- The AIS server ----
+// ---- The WebSocket ----
 var FEED = { ws: null, state: "off", error: "", retryMs: 5000, timer: null, recent: [], partial: "" };
 
 function feedConnect() {
@@ -67,18 +67,78 @@ function feedConnect() {
   };
 }
 
+// ---- AISHub (data.aishub.net, for stations that share their data) ----
+// Polled for the vessels within HUB_BOX_NM of the centre heard in the last 10 minutes. AISHub answers
+// once a minute at most ("Too frequent requests!" otherwise), so a little over that.
+var HUB_EVERY_MS = 65000, HUB_BOX_NM = 10;
+var HUB = { state: "off", error: "", timer: null, gen: 0, lastFetch: 0, lastOk: 0, count: 0 };
+
+function hubUrl() {
+  var dlat = HUB_BOX_NM / 60, dlon = HUB_BOX_NM / (60 * Math.max(Math.cos(CFG.center_lat * Math.PI / 180), 0.05));
+  var f = function (x) { return x.toFixed(4); };
+  return "https://data.aishub.net/ws.php?username=" + encodeURIComponent(CFG.aishub_key) +
+    "&format=0&output=json&compress=0&interval=10" +
+    "&latmin=" + f(Math.max(CFG.center_lat - dlat, -90)) + "&latmax=" + f(Math.min(CFG.center_lat + dlat, 90)) +
+    "&lonmin=" + f(Math.max(CFG.center_lon - dlon, -180)) + "&lonmax=" + f(Math.min(CFG.center_lon + dlon, 180));
+}
+
+function hubFetch() {
+  var gen = HUB.gen;
+  HUB.lastFetch = Date.now();
+  getText(hubUrl()).then(JSON.parse).then(function (j) {
+    if (gen !== HUB.gen) return;
+    var head = j && j[0];
+    if (!head || head.ERROR) throw new Error(head && head.ERROR_MESSAGE ? head.ERROR_MESSAGE : "no answer");
+    var now = Date.now(), list = j[1] || [];
+    list.forEach(function (rec) { var r = AIS.fromAishub(rec); if (r) AIS.update(r, now); });
+    HUB.state = "ok"; HUB.error = ""; HUB.lastOk = now; HUB.count = list.length;
+  }).catch(function (e) {
+    if (gen !== HUB.gen) return;
+    HUB.state = "error"; HUB.error = e.message || "failed";
+  }).then(function () {
+    if (gen !== HUB.gen) return;
+    showFeed();
+    refresh();
+    HUB.timer = setTimeout(hubFetch, HUB_EVERY_MS);
+  });
+}
+
+// Start (again) with the current key and centre, no sooner than AISHub allows.
+function hubRestart() {
+  clearTimeout(HUB.timer);
+  HUB.gen++;
+  if (!CFG.aishub_key) { HUB.state = "off"; showFeed(); return; }
+  if (HUB.state === "off") HUB.state = "connecting";
+  HUB.timer = setTimeout(hubFetch, Math.max(0, HUB.lastFetch + HUB_EVERY_MS - Date.now()));
+  showFeed();
+}
+
+function showFeedRow(id, cls, text) {
+  var el = $(id);
+  el.hidden = text === null;
+  el.className = "feed " + cls;
+  el.querySelector(".text").textContent = text || "";
+}
+
 function showFeed() {
-  var el = $("feed"), now = Date.now();
+  var now = Date.now();
   FEED.recent = FEED.recent.filter(function (t) { return now - t < 60000; });
-  var text;
-  if (FEED.state === "off") text = "No AIS server: press OK to set one";
+  var text = null;
+  if (FEED.state === "off") text = CFG.aishub_key ? null : "No AIS source: press OK to set one";
   else if (FEED.state === "connecting") text = "Connecting to " + CFG.ws_url + "…";
   else if (FEED.state === "connected") {
     var last = AIS.stats.last_ms ? Math.round((now - AIS.stats.last_ms) / 1000) : -1;
     text = "Connected · " + FEED.recent.length + " messages a minute" + (last > 60 ? " · last " + ago(last) : "");
   } else text = CFG.ws_url + ": " + FEED.error + ", retrying";
-  el.className = FEED.state === "connected" ? "ok" : FEED.state === "error" ? "bad" : "";
-  $("feed_text").textContent = text;
+  showFeedRow("feed_ws", FEED.state === "connected" ? "ok" : FEED.state === "error" ? "bad" : "", text);
+
+  var hub = null;
+  if (HUB.state === "connecting") hub = "AISHub: asking…";
+  else if (HUB.state === "ok") hub = "AISHub · " + HUB.count + " vessels · " + ago((now - HUB.lastOk) / 1000);
+  else if (HUB.state === "error") hub = "AISHub: " + HUB.error + ", retrying";
+  // An answer that has gone stale (the last few failed) shows as a problem even before the error does.
+  var hubCls = HUB.state === "ok" && now - HUB.lastOk < 3 * HUB_EVERY_MS ? "ok" : HUB.state === "connecting" ? "" : "bad";
+  showFeedRow("feed_hub", hubCls, hub);
 }
 
 // ---- The vessel list (as the web page's AIS Data tab) ----
@@ -111,7 +171,7 @@ function refresh() {
 function showLeftEmpty() { $("left_empty").hidden = !!(CFG.tide_station || CFG.wx_buoy || CFG.wx_zone); }
 
 // ---- Settings ----
-var FIELDS = ["ws_url", "center_lat", "center_lon", "tide_station", "wx_zone", "wx_buoy", "tile_url"];
+var FIELDS = ["ws_url", "aishub_key", "center_lat", "center_lon", "tide_station", "wx_zone", "wx_buoy", "tile_url"];
 var FILTER_FIELDS = ["label_name", "label_speed", "min_len_ft", "min_speed_kn", "mode", "order", "include_unknown"];
 var settingsFocus = 0;
 
@@ -148,10 +208,11 @@ function saveFromForm() {
   var lat = parseFloat($("s_center_lat").value), lon = parseFloat($("s_center_lon").value);
   if ($("s_center_lat").value.trim() && !(lat >= -90 && lat <= 90)) return msg("The latitude should be between -90 and 90.", true);
   if ($("s_center_lon").value.trim() && !(lon >= -180 && lon <= 180)) return msg("The longitude should be between -180 and 180.", true);
-  var url = $("s_ws_url").value.trim();
+  var url = $("s_ws_url").value.trim(), key = $("s_aishub_key").value.trim();
   if (url && !/^wss?:\/\//i.test(url)) return msg("The AIS server's address starts ws:// or wss://.", true);
   var old = JSON.stringify(CFG);
   CFG.ws_url = url;
+  CFG.aishub_key = key;
   CFG.center_lat = isFinite(lat) ? lat : 0;
   CFG.center_lon = isFinite(lon) ? lon : 0;
   CFG.tide_station = $("s_tide_station").value.trim();
@@ -167,6 +228,7 @@ function saveFromForm() {
   saveSettings();
   if (before.ws_url !== CFG.ws_url) feedConnect();
   if (before.center_lat !== CFG.center_lat || before.center_lon !== CFG.center_lon) mapCentre();
+  if (before.aishub_key !== CFG.aishub_key || before.center_lat !== CFG.center_lat || before.center_lon !== CFG.center_lon) hubRestart();
   if (before.tide_station !== CFG.tide_station || before.wx_zone !== CFG.wx_zone || before.wx_buoy !== CFG.wx_buoy) panelReset();
   if (before.tile_url !== CFG.tile_url || before.seamarks !== CFG.seamarks) { MAP.tiles = {}; MAP.tileOrder = []; }
   $("attrib_sea").hidden = !CFG.seamarks;
@@ -267,8 +329,9 @@ function init() {
   panelInit();
   showLeftEmpty();
   feedConnect();
+  hubRestart();
   refresh();
   setInterval(refresh, 2000);
-  if (!CFG.ws_url) openSettings(); // first run
+  if (!CFG.ws_url && !CFG.aishub_key) openSettings(); // first run
 }
 init();

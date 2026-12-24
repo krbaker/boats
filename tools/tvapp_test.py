@@ -129,8 +129,23 @@ def tide_json(interval):
             preds.append({"t": t.strftime("%Y-%m-%d %H:%M"), "v": "11.0" if hi else "1.0", "type": "H" if hi else "L"})
     return json.dumps({"predictions": preds})
 
+HUB_URLS = []
+def aishub_json():
+    now = int(time.time())
+    rec = lambda mmsi, t, lat, lon, sog, cog, hdg, name, typ: {
+        "MMSI": mmsi, "TIME": t, "LATITUDE": int(lat * 600000), "LONGITUDE": int(lon * 600000), "COG": int(cog * 10),
+        "SOG": int(sog * 10), "HEADING": hdg, "ROT": 128, "NAVSTAT": 0, "IMO": 0, "NAME": name, "CALLSIGN": "",
+        "TYPE": typ, "A": 50, "B": 20, "C": 8, "D": 8, "DRAUGHT": 30, "DEST": "", "ETA": 1596}
+    return json.dumps([{"ERROR": False, "FORMAT": "AIS", "RECORDS": 3}, [
+        rec(367000111, now - 30, 47.66, -122.36, 9.0, 135, 136, "HUB ONLY", 60),         # only AISHub has it
+        rec(366123000, now - 120, 47.70, -122.30, 3.0, 0, 0, "WRONG NAME", 70),          # older than the WebSocket's
+        rec(970123456, now - 30, 47.80, -122.20, 0, 0, 511, "SART FROM HUB", 0),         # a name the WebSocket lacks
+    ]])
+
 def route(r):
     u = r.request.url
+    if "data.aishub.net" in u:
+        HUB_URLS.append(u); return r.fulfill(body=aishub_json(), content_type="application/json")
     if "tile.openstreetmap" in u: return r.fulfill(body=tile_png(), content_type="image/png")
     if "openseamap" in u: return r.fulfill(body=empty_png(), content_type="image/png")
     if "mdapi" in u: return r.fulfill(body=json.dumps({"stations": [{"name": "Seattle"}]}), content_type="application/json")
@@ -142,7 +157,7 @@ def route(r):
     if u.startswith("file:"): return r.continue_()
     print("unexpected request", u); return r.abort()
 
-SETTINGS = {"ws_url": "ws://aisserver.test:8080/", "center_lat": LAT0, "center_lon": LON0, "zoom": 13,
+SETTINGS = {"ws_url": "ws://aisserver.test:8080/", "aishub_key": "TESTKEY", "center_lat": LAT0, "center_lon": LON0, "zoom": 13,
             "tide_station": "9447130", "wx_zone": "PZZ135", "wx_buoy": "46088"}
 
 def main():
@@ -192,13 +207,34 @@ def main():
         state = page.evaluate("""() => ({
           vessels: MAP.vessels.map(v => [v.mmsi, v.name, v.type, v.class, v.beacon_active]),
           met: MAP.met.map(m => [m.mmsi, m.wind_kn, m.wind_dir, m.air_c, m.pressure_hpa, m.stale]),
-          feed: document.getElementById('feed_text').textContent,
+          feed: document.getElementById('feed_ws').textContent + ' | ' + document.getElementById('feed_hub').textContent,
           range: document.getElementById('map_range').textContent,
           tide: document.getElementById('tide_info').innerText,
           buoy: document.getElementById('buoy_info').innerText,
           fc: document.getElementById('fc_info').innerText.slice(0, 300),
         })""")
         for k, v in state.items(): print(k, ":", v)
+
+        # ---- the two sources together ----
+        hub = page.evaluate("""() => {
+          const out = [], by = {};
+          MAP.vessels.forEach(v => by[v.mmsi] = v);
+          const ok = (c, what) => { if (!c) out.push('FAIL ' + what); };
+          ok(by[367000111] && by[367000111].name === 'HUB ONLY' && Math.abs(by[367000111].lat - 47.66) < 1e-4, 'AISHub-only vessel');
+          const ww = by[366123000];
+          ok(ww && Math.abs(ww.lat - 47.605) < 1e-4 && ww.name === 'WALLA WALLA' && ww.ship_type === 60, 'older AISHub report kept off: ' + JSON.stringify(ww));
+          ok(by[970123456] && by[970123456].name === 'SART FROM HUB' && Math.abs(by[970123456].lat - 47.61) < 1e-4, 'AISHub fills a missing name only');
+          // A newer AISHub report does move a vessel.
+          const now = Date.now();
+          AIS.update(AIS.fromAishub({MMSI: 367555000, TIME: Math.floor(now / 1000) + 5, LATITUDE: 47.5 * 600000, LONGITUDE: -122.5 * 600000,
+                                     SOG: 20, COG: 900, HEADING: 90, NAVSTAT: 0, NAME: 'X', TYPE: 70}), now);
+          const tug = AIS.list(now).filter(v => v.mmsi === 367555000)[0];
+          ok(tug && tug.lat === 47.5 && tug.sog === 2 && tug.name === 'TUG ROSE' && tug.ship_type === 52, 'newer AISHub moves it: ' + JSON.stringify(tug));
+          ok(document.getElementById('feed_hub').textContent.indexOf('AISHub · 3 vessels') === 0, 'hub status: ' + document.getElementById('feed_hub').textContent);
+          return out;
+        }""")
+        print("two sources:", "ok" if not hub else hub)
+        print("AISHub requests:", HUB_URLS)
         page.screenshot(path=str(OUT / "tv_main.png"))
 
         page.keyboard.press("Enter")       # settings
